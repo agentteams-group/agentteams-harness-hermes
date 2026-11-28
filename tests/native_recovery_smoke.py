@@ -35,12 +35,15 @@ async def check(workspace):
     recovery.resume_text.return_value = "Resume step two from checkpoint three"
     caches = {}
     config_generation = 1
-    root = {"active_start": {"instance_id": "new-start", "process_id": "actual-start", "runtime": "hermes"}}
+    root = {"active_start": {"instance_id": "new-start", "process_id": "previous-start", "runtime": "hermes"}}
     order = []
 
     def request(method, path, body=None, etag=None, **kwargs):
         if path == "runtime/matrix":
             order.append("register-start" if method == "POST" else "read-start")
+            if method == "POST":
+                assert body == {"action": "start", "instance_id": "new-start", "process_id": "actual-start"}
+                root["active_start"]["process_id"] = body["process_id"]
             return {"state": root, "etag": "root-etag", "instance_id": "new-start", "runtime": "hermes"}
         assert path.startswith("runtime/sessions?")
         query = parse_qs(urlsplit(path).query)
@@ -89,6 +92,7 @@ async def check(workspace):
     with patch("task_recovery.Recovery", return_value=recovery):
         await asyncio.gather(adapter._recover_tasks(), adapter._recover_tasks())
         assert order[:2] == ["read-start", "register-start"]
+        assert order.count("register-start") == 1
         assert len(observed) == 1 and key not in runner._agent_cache
         event = observed[0]
         assert event.text == "Resume step two from checkpoint three"
