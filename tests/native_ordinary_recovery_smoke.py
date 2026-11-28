@@ -83,7 +83,7 @@ class OrdinaryTests(unittest.IsolatedAsyncioTestCase):
         self.client.send_message_event.assert_not_awaited()
         self.adapter.handle_message.assert_not_awaited()
 
-    async def test_empty_sync_recovers_only_verified_assignment_after_room_gap_closes(self):
+    async def test_empty_sync_recovers_verified_assignment_with_a_room_gap(self):
         self.adapter._user_id = "@worker:test"
         self.adapter._recover_tasks = AsyncMock()
         self.entry.update(intent="task_notification", work={"kind":"task", "team_id":"team", "task_id":"T"})
@@ -92,20 +92,19 @@ class OrdinaryTests(unittest.IsolatedAsyncioTestCase):
         self.matrix.load.return_value["state"]["rooms"] = {"!room:test":room}
         with patch("task_coordination.notification", return_value=packet) as verified:
             await self.ordinary.drain()
-            self.adapter._recover_tasks.assert_not_awaited()
-            room["gaps"] = []
-            await self.ordinary.drain()
+            self.adapter._recover_tasks.assert_awaited_once()
             recovered = self.adapter._recover_tasks.await_args
             self.assertEqual(recovered.args, ("T",))
             self.assertEqual(recovered.kwargs["only_team"], "team")
             self.assertEqual(recovered.kwargs["source_event"].event_id, "$source")
-            verified.assert_called_once_with(self.entry["input"]["content"], "!room:test", "@person:test", "@worker:test", event_id="$source")
+            self.assertEqual(verified.call_args.args, (self.entry["input"]["content"], "!room:test", "@person:test", "@worker:test"))
+            self.assertEqual(verified.call_args.kwargs, {"event_id": "$source"})
             self.entry["native_commit"] = {"runtime":"hermes"}
             await self.ordinary.drain()
             self.adapter._recover_tasks.assert_awaited_once()
         self.client.send_message_event.assert_not_awaited()
 
-    async def test_empty_sync_resumes_pending_leader_control_once_after_gap_closes(self):
+    async def test_empty_sync_resumes_verified_leader_control_once_with_a_room_gap(self):
         self.adapter._user_id = "@worker:test"
         self.adapter._dispatch_coordination = AsyncMock(return_value=True)
         self.entry.update(intent="control")
@@ -116,11 +115,8 @@ class OrdinaryTests(unittest.IsolatedAsyncioTestCase):
         packet = {"text": "Canonical handoff", "meta": {"teamharness_coordination": {"kind": "handoff"}}}
         with patch("task_coordination.notification", return_value=packet) as verified:
             await self.ordinary.drain()
-            self.adapter._dispatch_coordination.assert_not_awaited()
-            room["gaps"] = []
-            await self.ordinary.drain()
             self.adapter._dispatch_coordination.assert_awaited_once()
-            verified.assert_called_once()
+            self.assertEqual(verified.call_count, 2)
             await self.ordinary.drain()
             self.adapter._dispatch_coordination.assert_awaited_once()
         self.matrix.message_claim.assert_not_called()
