@@ -64,7 +64,9 @@ def install():
         # A native exception without a matching HTTP response does not prove
         # whether a write happened. Keep the native sanitized root cause.
         payload = json.loads(result)
-        if not server._agentteams_call_read_only:
+        pre_dispatch = all(isinstance(error, native._StdioChildExited) and error.in_flight is False
+                           for error in failed)
+        if not pre_dispatch and not server._agentteams_call_read_only:
             payload['outcome_uncertain'] = True
         return json.dumps(payload)
 
