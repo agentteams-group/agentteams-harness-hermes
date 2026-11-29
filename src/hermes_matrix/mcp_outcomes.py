@@ -24,6 +24,23 @@ def install():
     original = tool_executor.note_tool_result
     if getattr(original, '_agentteams_mcp_outcomes', False):
         return
+
+    render = native._render_call_tool_result
+
+    @wraps(render)
+    def stage_mcp_files(result, *args, **kwargs):
+        from hermes_matrix.public_tasks import current_turn
+
+        turn = current_turn.get()
+        if turn and turn.context.get("execution"):
+            from mcp_local_files import compact_native_result
+
+            result = compact_native_result(result, turn.context["context"].get("scratchDirectory"))
+        return render(result, *args, **kwargs)
+
+    if not getattr(render, "_agentteams_local_files", False):
+        stage_mcp_files._agentteams_local_files = True
+        native._render_call_tool_result = stage_mcp_files
     # Bind to the installed native handler definitions, not a model-visible
     # tool name or a JSON fragment inside user-controlled tool output.
     owned_codes = {

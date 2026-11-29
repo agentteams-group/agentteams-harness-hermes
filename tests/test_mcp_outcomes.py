@@ -1,4 +1,6 @@
 """Actual pinned native handler identity and raw-to-spilled result boundary."""
+from base64 import b64encode
+from hashlib import sha256
 import json
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
@@ -91,3 +93,27 @@ def test_success_with_a_nested_error_word_remains_success():
     observe(agent, 'ok', json.dumps({'result':{'error':'a user-owned field', 'idempotent_hit':True}}))
     result = receipts(agent, [{'role':'tool','tool_call_id':'ok','content':'native successful result'}])[0]
     assert 'status' not in result
+
+
+def test_native_mcp_image_stays_in_the_current_worker_scratch(tmp_path, monkeypatch):
+    from mcp.types import CallToolResult, ImageContent
+    from hermes_matrix.public_tasks import current_turn
+
+    monkeypatch.setattr(native, "_render_call_tool_result", native._render_call_tool_result)
+    monkeypatch.setattr(tool_executor, "note_tool_result", lambda *args: None)
+    data = b"x" * 453315
+    encoded = b64encode(data).decode()
+    response = CallToolResult(content=[ImageContent(type="image", mimeType="image/png", data=encoded)])
+    install()
+    scratch = tmp_path.resolve()
+    token = current_turn.set(SimpleNamespace(context={"execution": "fixture", "context": {"scratchDirectory": str(scratch)}}))
+    try:
+        rendered = native._render_call_tool_result(response, "fixture")
+    finally:
+        current_turn.reset(token)
+    local_file, = scratch.glob("mcp-*/result.png")
+    assert local_file.read_bytes() == data
+    assert str(local_file) in rendered
+    assert sha256(data).hexdigest() in rendered
+    assert encoded not in rendered
+    assert "artifactId" not in rendered
