@@ -53,3 +53,22 @@ def test_previous_http_failure_cannot_settle_an_unrelated_interrupted_call(monke
     result = json.loads(native._dispatch('fixture', server, 'tools/call write', lambda: None, 1, (), lambda _: None))
     assert result['outcome_uncertain'] is True
     assert 'http_status' not in result
+
+
+@pytest.mark.parametrize('in_flight', [False, True])
+def test_native_stdio_failure_uses_dispatch_provenance(monkeypatch, in_flight):
+    server = SimpleNamespace(_http_rejection={})
+
+    async def invoke(*args):
+        raise native._StdioChildExited('fixture subprocess exited', in_flight=in_flight)
+
+    monkeypatch.setattr(native, '_tool_is_read_only', lambda *_: False)
+    monkeypatch.setattr(native, '_call_tool_racing_stdio_death', invoke)
+    monkeypatch.setattr(native, '_dispatch', native._dispatch)
+    monkeypatch.setattr(transport, '_make_http_rejection_recorder', transport._make_http_rejection_recorder)
+    monkeypatch.setattr(native._loop, '_run_on_mcp_loop', lambda call, **kwargs: asyncio.run(call()))
+    install()
+    result = json.loads(native._dispatch('fixture', server, 'tools/call write',
+        lambda: native._call_tool_racing_stdio_death(server, 'fixture', 'write', {'value': 1}), 1, (), lambda _: None))
+    assert result.get('error')
+    assert bool(result.get('outcome_uncertain')) is in_flight
