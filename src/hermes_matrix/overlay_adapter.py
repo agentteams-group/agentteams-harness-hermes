@@ -158,13 +158,14 @@ class MatrixAdapter(_NativeMatrixAdapter):
             if source_event and entry["task"].get("room_id") != str(source_event.room_id):
                 continue
             claimed = await asyncio.to_thread(recovery.claim, snapshot, entry)
+            if claim_only:
+                # Native connect has not installed a Matrix client yet.
+                continue
             from runtime_control import retired_task_runs, retired_run_delivered
             for ending in retired_task_runs(team, claimed['task'], recovery.process):
                 from mautrix.types import EventType
                 ending_event = await self._client.send_message_event(ending['room_id'], EventType.ROOM_MESSAGE, ending['content'], txn_id=ending['transaction'])
                 retired_run_delivered(recovery.process, ending['transaction'], ending_event)
-            if claim_only:
-                continue
             task = claimed["task"]
             if task["execution"]["state"] == "needs_verification":
                 trace_event("task.recovery.verify", task_id=task_id, team_id=team,
