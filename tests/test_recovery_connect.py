@@ -1,7 +1,7 @@
 """Native connect may synchronously dispatch Matrix input during first sync."""
 import asyncio
 import sys
-from types import SimpleNamespace
+from types import ModuleType, SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 from test_overlay_image_downgrade import _load_overlay_with_fake_gateway
@@ -38,6 +38,9 @@ def test_recovery_claim_precedes_connect_without_blocking_initial_sync(monkeypat
 def test_retired_runs_send_only_after_matrix_client_exists(monkeypatch):
     module, _ = _load_overlay_with_fake_gateway(monkeypatch)
     monkeypatch.setattr(sys.modules["gateway.platforms.event"], "MessageEvent", object, raising=False)
+    matrix_types = ModuleType("mautrix.types")
+    matrix_types.EventType = SimpleNamespace(ROOM_MESSAGE="m.room.message")
+    monkeypatch.setitem(sys.modules, "mautrix.types", matrix_types)
     entry = {"team_id": "qa", "task": {"task_id": "task-1"}}
     task = {"task_id": "task-1", "execution": {"state": "needs_verification", "generation": 2}}
     recovery = Mock(process="replacement")
