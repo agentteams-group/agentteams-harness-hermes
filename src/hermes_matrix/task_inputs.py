@@ -44,13 +44,26 @@ async def steer(adapter, entry):
 
 def commit(turn, agent, messages, conversation_history):
     candidates = {key: item for key, item in list(turn.supplements.items())
-                  if any(row.get('role') == 'user' and item['text'] in str(row.get('content', '')) for row in messages)}
+                  if item.get("group_receipts") is None
+                  and any(row.get('role') == 'user' and item['text'] in str(row.get('content', '')) for row in messages)}
     if not candidates:
         return
-    from worker_matrix_state import WorkerMatrix
-    matrix = WorkerMatrix('hermes')
     agent._ensure_db_session()
     agent._persist_session(messages, conversation_history)
+    _acknowledge(turn, agent, candidates)
+
+
+def confirm_group_inputs(turn, agent, messages):
+    candidates = {key: item for key, item in list(turn.supplements.items())
+                  if item.get("group_receipts") is not None and item["agent"] is agent
+                  and any(row.get('role') == 'user' and item['text'] in str(row.get('content', '')) for row in messages)}
+    if candidates:
+        _acknowledge(turn, agent, candidates)
+
+
+def _acknowledge(turn, agent, candidates):
+    from worker_matrix_state import WorkerMatrix
+    matrix = WorkerMatrix('hermes')
     rows = agent._session_db.get_messages(agent.session_id, include_ancestors=True)
     digest = Recovery.digest({'session_id': agent.session_id, 'messages': rows})
     for key, item in candidates.items():
@@ -59,7 +72,10 @@ def commit(turn, agent, messages, conversation_history):
         snapshot = matrix.native_input(key)
         if not matrix.native_current(snapshot, agent.session_id, digest):
             matrix.native_committed(key, snapshot, agent.session_id, digest)
-        retire_native_supplement(matrix, key)
+        if item.get("group_receipts") is not None:
+            item["group_receipts"].put(item["control"])
+        else:
+            retire_native_supplement(matrix, key)
         agent.withdraw_steer(key)
         turn.supplements.pop(key)
 

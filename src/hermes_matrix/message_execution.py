@@ -285,6 +285,7 @@ class NativeTurn:
     checkpoint_digest: str
     session: object
     store: object
+    group_stopping: bool = False
 
     def remember_input(self, agent):
         if (agent.session_id != self.session.session_id
