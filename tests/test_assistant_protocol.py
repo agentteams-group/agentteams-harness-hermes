@@ -77,3 +77,21 @@ def test_assistant_keeps_native_trace_context_without_loading_task_roster(monkey
     asyncio.run(adapter._process_message_background(event, "assistant-session"))
     assert calls == ["prepare_event"]
     adapter._process_native_message_background.assert_awaited_once_with(event, "assistant-session")
+
+
+def test_short_reply_restores_reminder_after_matrix_trims_the_quote(monkeypatch):
+    _, _, adapter = fixture(monkeypatch)
+    adapter._user_id = "@leader:test"
+    reminder = SimpleNamespace(event_id="$reminder", type="m.room.message", sender="@leader:test",
+        content={"msgtype": "m.text", "body": "Issue #42 — follow up?",
+                 "org.agentteams.assistant_reminder": {"requestId": "cycle", "recipient": "@admin:test"}})
+    adapter._client = SimpleNamespace(get_event=AsyncMock(return_value=reminder))
+    event = SimpleNamespace(text="好的", source=SimpleNamespace(chat_id="!assistant:test", user_id="@admin:test"))
+    raw = {"m.relates_to": {"m.in_reply_to": {"event_id": "$reminder"}}}
+    asyncio.run(adapter._restore_assistant_reply(event, raw))
+    assert "Issue #42" in event.text and event.text.endswith("好的")
+    adapter._client.get_event.assert_awaited_once_with("!assistant:test", "$reminder")
+    event.text = "好的"
+    event.source.user_id = "@other:test"
+    asyncio.run(adapter._restore_assistant_reply(event, raw))
+    assert event.text == "好的"

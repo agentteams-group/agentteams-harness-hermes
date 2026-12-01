@@ -577,6 +577,32 @@ class MatrixAdapter(_NativeMatrixAdapter):
                 self._direct_runs.pop(room)
             await self._execution_status(run, "stopped" if run["stopped"] else status)
 
+    async def _restore_assistant_reply(self, event, raw):
+        relation = raw.get("m.relates_to")
+        related = relation.get("m.in_reply_to") if isinstance(relation, dict) else None
+        target = related.get("event_id") if isinstance(related, dict) else None
+        sender = str(event.source.user_id)
+        if not isinstance(target, str) or not target.startswith("$") or sender == str(self._user_id):
+            return
+        try:
+            parent = await asyncio.wait_for(self._client.get_event(event.source.chat_id, target), timeout=5)
+            content = parent.content if isinstance(parent.content, dict) else parent.content.serialize()
+        except Exception:
+            return  # Keep the original user reply available if Matrix history is temporarily unavailable.
+        marker = content.get("org.agentteams.assistant_reminder")
+        body = content.get("body")
+        if (str(parent.event_id) != target or str(parent.type) != "m.room.message"
+                or str(parent.sender) != str(self._user_id)
+                or not isinstance(marker, dict) or not marker.get("requestId")
+                or marker.get("recipient") != sender or not isinstance(body, str) or not body.strip()):
+            return
+        from json import dumps
+        event.text = ("[Original assistant reminder this user replied to]\n"
+                      + dumps({"event_id": target, "text": body[:12000]}, ensure_ascii=False)
+                      + "\nUse the reminder as context to interpret this user's reply. "
+                        "A clear confirmation of one item can proceed through the normal task workflow. "
+                        "An ambiguous reply requires clarification.\n" + event.text)
+
     async def handle_message(self, event):
         if getattr(self, "_pending_matrix", None) is not None and not getattr(event, "_agentteams_message", None):
             from hermes_matrix.sync_state import current_admission
@@ -589,6 +615,8 @@ class MatrixAdapter(_NativeMatrixAdapter):
         raw = event.raw_message
         control = raw.get("com.agentteams.control") if isinstance(raw, dict) else None
         if not isinstance(raw, dict) or "com.agentteams.control" not in raw:
+            if isinstance(raw, dict):
+                await self._restore_assistant_reply(event, raw)
             return await super().handle_message(event)
         if not isinstance(control, dict):
             return
