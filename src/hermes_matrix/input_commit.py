@@ -78,3 +78,21 @@ def install_native_input_guard():
 
     guarded._agentteams_input_guard = True
     turn_context._collect_pre_llm_call_context = guarded
+
+    from run_agent import AIAgent
+    persist = AIAgent._persist_session
+    if getattr(persist, "_agentteams_group_receipt", False):
+        return
+
+    @wraps(persist)
+    def persist_with_group_receipt(agent, messages, conversation_history=None):
+        result = persist(agent, messages, conversation_history)
+        from hermes_matrix.public_tasks import current_turn
+        public = current_turn.get()
+        if public and public.supplements:
+            from hermes_matrix.task_inputs import confirm_group_inputs
+            confirm_group_inputs(public, agent, messages)
+        return result
+
+    persist_with_group_receipt._agentteams_group_receipt = True
+    AIAgent._persist_session = persist_with_group_receipt

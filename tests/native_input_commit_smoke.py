@@ -65,6 +65,34 @@ class InputCommitSmoke(TestCase):
         self.assertEqual(len(self.db.get_messages(agent.session_id)), 1)
         self.assertEqual(self.matrix.native_committed.call_count, 1)
 
+    def test_native_write_confirms_a_group_supplement_before_terminal_cleanup(self):
+        from queue import SimpleQueue
+        from types import SimpleNamespace
+        from agent.prompt_builder import steer_user_row
+        from hermes_matrix.public_tasks import current_turn
+
+        agent, messages = self.agent(), self.messages()
+        control, receipts = {"event_id": "$supplement"}, SimpleQueue()
+        text = "[Message $supplement]\nUse the updated input"
+        turn = SimpleNamespace(supplements={"group-key": {"text": text, "agent": agent,
+            "control": control, "group_receipts": receipts}})
+        message = steer_user_row(text)
+        messages.append(message)
+        token = current_turn.set(turn)
+        try:
+            with patch.object(turn_context, "_collect_pre_llm_call_context", turn_context._collect_pre_llm_call_context), \
+                    patch.object(AIAgent, "_persist_session", AIAgent._persist_session), \
+                    patch("worker_matrix_state.WorkerMatrix", return_value=self.matrix):
+                install_native_input_guard()
+                agent._ensure_db_session()
+                agent._persist_session(messages, [])
+        finally:
+            current_turn.reset(token)
+        self.assertEqual(receipts.get_nowait(), control)
+        self.assertFalse(turn.supplements)
+        key, _, ref, _ = self.matrix.native_committed.call_args.args
+        self.assertEqual((key, ref), ("group-key", agent.session_id))
+
     def test_missing_input_disabled_writer_and_silently_failed_save_cannot_commit(self):
         for failure in ["missing", "disabled", "save", "read", "fact-read", "fact-write", "foreign"]:
             with self.subTest(failure=failure):
