@@ -103,3 +103,12 @@ def test_hermes_image_runs_the_pinned_tag_python() -> None:
     assert "python3.14/site-packages" in text, (
         "the src overlay must target the 3.14 site-packages"
     )
+
+
+def test_hermes_image_provides_the_local_browser_binary() -> None:
+    lines = _logical_lines(HERMES_DOCKERFILE.read_text(encoding="utf-8"))
+    assert any(re.search(r"apt-get install\b[^&]*\bchromium\b", line) for line in lines)
+    assert any(
+        "/usr/bin/chromium" in line and "/etc/hermes/chromium-executable-path" in line
+        for line in lines
+    )

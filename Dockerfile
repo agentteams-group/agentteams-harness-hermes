@@ -52,7 +52,9 @@ ARG NPM_REGISTRY=https://registry.npmjs.org/
 ARG HERMES_GIT_REF=v0.23.0
 ARG HERMES_REPO_URL=https://github.com/NousResearch/hermes-agent.git
 
-# python:3.14-slim is Debian-based, uses /etc/apt/sources.list.d/debian.sources
+# python:3.14-slim is Debian-based, uses /etc/apt/sources.list.d/debian.sources.
+# Hermes does not download Chromium at runtime in Docker. Point its launcher at
+# the browser installed in the image, outside the per-agent workspace.
 RUN if [ -n "${APT_MIRROR}" ]; then \
         sed -i "s|deb.debian.org|${APT_MIRROR}|g" \
             /etc/apt/sources.list.d/debian.sources 2>/dev/null || true; \
@@ -68,7 +70,11 @@ RUN if [ -n "${APT_MIRROR}" ]; then \
         jq \
         ripgrep \
         ffmpeg \
+        chromium \
         tzdata \
+    && /usr/bin/chromium --version \
+    && install -d /etc/hermes \
+    && printf '%s\n' /usr/bin/chromium > /etc/hermes/chromium-executable-path \
     && rm -rf /var/lib/apt/lists/*
 
 # jemalloc reduces Python memory fragmentation (~10-20% RSS savings).
