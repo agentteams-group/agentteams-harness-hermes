@@ -279,6 +279,8 @@ class MatrixAdapter(_NativeMatrixAdapter):
                                is_ephemeral_response, ephemeral_ttl, record_delivery):
         ordinary = getattr(event, "_agentteams_message", None)
         if ordinary:
+            if ordinary.group_stopping:
+                return
             saved = await asyncio.to_thread(ordinary.matrix.message_save_reply, ordinary.identity, text_content)
             reply_id = await self._pending_matrix.deliver(saved)
             record_delivery(types.SimpleNamespace(success=True, message_id=reply_id))
@@ -547,6 +549,9 @@ class MatrixAdapter(_NativeMatrixAdapter):
                         from worker_matrix_state import matrix_event_key
                         self._pending_matrix.running.discard(matrix_event_key(event.source.chat_id, event.message_id))
         if not await self._direct_member(event):
+            if getattr(event, "_agentteams_message", None):
+                from hermes_matrix.group_controls import run_group
+                return await run_group(self, event, session_key, super()._process_message_background)
             return await super()._process_message_background(event, session_key)
         room = event.source.chat_id
         run = {"event": event, "room": room, "task": asyncio.current_task(),

@@ -59,7 +59,10 @@ def commit(turn, agent, messages, conversation_history):
         snapshot = matrix.native_input(key)
         if not matrix.native_current(snapshot, agent.session_id, digest):
             matrix.native_committed(key, snapshot, agent.session_id, digest)
-        retire_native_supplement(matrix, key)
+        if item.get("group_receipts") is not None:
+            item["group_receipts"].put(item["control"])
+        else:
+            retire_native_supplement(matrix, key)
         agent.withdraw_steer(key)
         turn.supplements.pop(key)
 

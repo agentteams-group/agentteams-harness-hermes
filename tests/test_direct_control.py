@@ -1,10 +1,11 @@
 """Run the overlay against the pinned native hard-interrupt and shell backend."""
 import asyncio
+from importlib.util import find_spec
 import os
 from pathlib import Path
 import threading
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -65,6 +66,45 @@ def test_execution_notice_uses_the_native_serializable_event_type(monkeypatch):
             assert content["com.agentteams.execution"]["status"] == "running"
         adapter._client = SimpleNamespace(send_message_event=send)
         await adapter._execution_status({"room": "!dm:test", "event": message("$start", "task")}, "running")
+    asyncio.run(check())
+
+
+@pytest.mark.skipif(not find_spec("group_matrix"), reason="shared group control protocol unavailable")
+def test_group_interrupt_waits_for_the_owned_native_agent(monkeypatch):
+    from group_matrix import GroupRun
+    from hermes_matrix import group_controls
+
+    async def check():
+        stopped = asyncio.Event()
+        timeline = []
+        group = Mock()
+        stop = {"action": "stop", "event_id": "$stop"}
+        group.poll.return_value = [stop]
+        group.settle.side_effect = lambda _, status: timeline.append(status)
+        monkeypatch.setattr(GroupRun, "start", Mock(return_value=group))
+        agent = NativeAgent()
+        def interrupt(target):
+            assert target is agent
+            stopped.set()
+            return True
+        monkeypatch.setattr(group_controls, "request_hard_interrupt", interrupt)
+        identity = {"event_key": "original"}
+        matrix = Mock()
+        matrix.message_cancel.side_effect = lambda _: timeline.append("cancelled")
+        event = message("$original", "original")
+        event._agentteams_message = SimpleNamespace(matrix=matrix, identity=identity, group_stopping=False)
+        event._agentteams_task_turn = SimpleNamespace(progress=SimpleNamespace(run_id="message-run"), supplements={})
+        runner = SimpleNamespace(_running_agents={"selected-session": agent, "other-session": NativeAgent()})
+        adapter = SimpleNamespace(_message_handler=SimpleNamespace(__self__=runner))
+        async def native(_event, _session):
+            await asyncio.wait_for(stopped.wait(), 1)
+            assert event._agentteams_message.group_stopping
+            timeline.append("native closed")
+
+        await group_controls.run_group(adapter, event, "selected-session", native)
+        assert timeline == ["native closed", "cancelled", "stopped"]
+        group.close.assert_called_once_with("stopped")
+
     asyncio.run(check())
 
 
