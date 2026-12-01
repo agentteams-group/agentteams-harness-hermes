@@ -14,6 +14,15 @@ typing, reactions, threads, E2EE, read receipts) stay in the upstream adapter.
 """
 from __future__ import annotations
 
+try:
+    from autonomous_checks import tracks_native_activity
+except ModuleNotFoundError as error:
+    if error.name != "autonomous_checks":
+        raise
+
+    def tracks_native_activity(target):
+        return target
+
 import logging
 import asyncio
 import json
@@ -139,6 +148,7 @@ class MatrixAdapter(_NativeMatrixAdapter):
         async with self._task_recovery_lock:
             await self._recover_tasks_serial(only_task, only_team=only_team, claim_only=claim_only, source_event=source_event)
 
+    @tracks_native_activity
     async def _recover_tasks_serial(self, only_task, *, only_team, claim_only, source_event):
         from task_recovery import Recovery, RecoveryConflict
         from worker_matrix_state import WorkerMatrix
@@ -438,6 +448,7 @@ class MatrixAdapter(_NativeMatrixAdapter):
             },
         })
 
+    @tracks_native_activity
     async def _process_message_background(self, event, session_key):
         if os.getenv("AGENTTEAMS_CONTROLLER_URL") and os.getenv("AGENTTEAMS_PLUGIN_DIR"):
             from hermes_matrix.public_tasks import common, install, task_turn
