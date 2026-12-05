@@ -7,20 +7,34 @@ from queue import SimpleQueue
 from agent.interrupt_compat import request_hard_interrupt
 
 
+def report_task_stop(identity):
+    from hermes_matrix.public_tasks import common
+    task_id = identity["task_id"]
+    result = common("task_cli").run({
+        "action": "submit", "taskId": task_id, "team": identity["team_id"],
+        "status": "BLOCKED", "summary": "An authorized operator stopped the current execution.",
+    })
+    return (common("task_receipt").task_receipt(result, task_id, "submit") is not None
+            and result["task"].get("resultStatus") == "BLOCKED")
+
+
 async def run_group(adapter, event, session_key, run_native):
     turn = getattr(event, "_agentteams_task_turn", None)
     if turn is None or turn.progress is None or not find_spec("group_matrix"):
         return await run_native(event, session_key)
     from group_matrix import GroupRun
     room = event.source.chat_id
-    group = await asyncio.to_thread(GroupRun.start, "hermes", room, event.source.user_id, turn.progress.run_id)
-    if not group:
-        return await run_native(event, session_key)
+    task = getattr(event, "_agentteams_recovery", None)
+    group = None
+    if not task:
+        group = await asyncio.to_thread(GroupRun.start, "hermes", room, event.source.user_id, turn.progress.run_id)
+        if not group:
+            return await run_native(event, session_key)
 
     receipts = SimpleQueue()
     pending = []
     done = asyncio.Event()
-    ordinary = event._agentteams_message
+    ordinary = getattr(event, "_agentteams_message", None)
     stop = None
     status = "failed"
     runner = getattr(adapter._message_handler, "__self__", None)
@@ -30,10 +44,14 @@ async def run_group(adapter, event, session_key, run_native):
             await asyncio.to_thread(group.settle, receipts.get_nowait(), "accepted")
 
     async def watch():
-        nonlocal stop
+        nonlocal group, stop
         while not done.is_set():
             await flush_receipts()
-            pending.extend(await asyncio.to_thread(group.poll))
+            if not group:
+                group = await asyncio.to_thread(GroupRun.start, "hermes", room, event.source.user_id,
+                                                turn.progress.run_id, task=task)
+            if group:
+                pending.extend(await asyncio.to_thread(group.poll))
             while pending:
                 control = pending[0]
                 agent = runner._running_agents.get(session_key) if runner else None
@@ -44,7 +62,10 @@ async def run_group(adapter, event, session_key, run_native):
                 elif control["action"] == "stop":
                     if not request_hard_interrupt(agent):
                         break
-                    ordinary.group_stopping = True
+                    if ordinary:
+                        ordinary.group_stopping = True
+                    else:
+                        event._agentteams_operator_stop = True
                     stop = pending.pop(0)
                 else:
                     key = control["key"]
@@ -56,7 +77,7 @@ async def run_group(adapter, event, session_key, run_native):
                         break
                     pending.pop(0)
             try:
-                await asyncio.wait_for(done.wait(), 0.5)
+                await asyncio.wait_for(done.wait(), 0.5 if group else 2)
             except TimeoutError:
                 pass
 
@@ -78,8 +99,15 @@ async def run_group(adapter, event, session_key, run_native):
             for control in pending:
                 await asyncio.to_thread(group.settle, control, "rejected", "run_ended")
             if stop:
-                await asyncio.to_thread(ordinary.matrix.message_cancel, ordinary.identity)
+                if task:
+                    if not await asyncio.to_thread(report_task_stop, task):
+                        status = "failed"
+                        await asyncio.to_thread(group.settle, stop, "rejected", "task_report_unconfirmed")
+                        raise RuntimeError("Interrupted Task report could not be confirmed")
+                else:
+                    await asyncio.to_thread(ordinary.matrix.message_cancel, ordinary.identity)
                 await asyncio.to_thread(group.settle, stop, "stopped")
                 status = "stopped"
         finally:
-            await asyncio.to_thread(group.close, status)
+            if group:
+                await asyncio.to_thread(group.close, status)
