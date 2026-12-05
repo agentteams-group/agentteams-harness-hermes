@@ -89,7 +89,7 @@ def test_group_interrupt_waits_for_the_owned_native_agent(monkeypatch, task_room
             assert target is agent
             stopped.set()
             return True
-        monkeypatch.setattr(group_controls, "request_hard_interrupt", interrupt)
+        monkeypatch.setattr("agent.interrupt_compat.request_hard_interrupt", interrupt)
         identity = {"event_key": "original"}
         matrix = Mock()
         matrix.message_cancel.side_effect = lambda _: timeline.append("cancelled")

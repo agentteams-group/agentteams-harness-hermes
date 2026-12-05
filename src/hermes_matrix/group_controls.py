@@ -4,9 +4,6 @@ import asyncio
 from importlib.util import find_spec
 from queue import SimpleQueue
 
-from agent.interrupt_compat import request_hard_interrupt
-
-
 def report_task_stop(identity):
     from hermes_matrix.public_tasks import common
     task_id = identity["task_id"]
@@ -60,6 +57,7 @@ async def run_group(adapter, event, session_key, run_native):
                 elif agent is None:
                     break
                 elif control["action"] == "stop":
+                    from agent.interrupt_compat import request_hard_interrupt
                     if not request_hard_interrupt(agent):
                         break
                     if ordinary:
