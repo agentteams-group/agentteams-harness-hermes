@@ -296,6 +296,8 @@ class MatrixAdapter(_NativeMatrixAdapter):
             record_delivery(types.SimpleNamespace(success=True, message_id=reply_id))
             return
         identity = getattr(event, "_agentteams_recovery", None)
+        if identity and getattr(event, "_agentteams_operator_stop", False):
+            return
         if not identity:
             delivered = record_delivery
             if os.getenv("AGENTTEAMS_AGENT_ROLE") == "manager" and self._session_receipts:
@@ -546,6 +548,9 @@ class MatrixAdapter(_NativeMatrixAdapter):
             if recovery:
                 self._task_runs[event.source.chat_id] = {"event": event, "session_key": session_key}
             try:
+                if recovery:
+                    from hermes_matrix.group_controls import run_group
+                    return await run_group(self, event, session_key, super()._process_message_background)
                 return await super()._process_message_background(event, session_key)
             finally:
                 try:

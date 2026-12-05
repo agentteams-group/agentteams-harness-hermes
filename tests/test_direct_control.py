@@ -70,7 +70,8 @@ def test_execution_notice_uses_the_native_serializable_event_type(monkeypatch):
 
 
 @pytest.mark.skipif(not find_spec("group_matrix"), reason="shared group control protocol unavailable")
-def test_group_interrupt_waits_for_the_owned_native_agent(monkeypatch):
+@pytest.mark.parametrize("task_room", [False, True])
+def test_group_interrupt_waits_for_the_owned_native_agent(monkeypatch, task_room):
     from group_matrix import GroupRun
     from hermes_matrix import group_controls
 
@@ -81,28 +82,41 @@ def test_group_interrupt_waits_for_the_owned_native_agent(monkeypatch):
         stop = {"action": "stop", "event_id": "$stop"}
         group.poll.return_value = [stop]
         group.settle.side_effect = lambda _, status: timeline.append(status)
-        monkeypatch.setattr(GroupRun, "start", Mock(return_value=group))
+        advertise = Mock(return_value=group)
+        monkeypatch.setattr(GroupRun, "start", advertise)
         agent = NativeAgent()
         def interrupt(target):
             assert target is agent
             stopped.set()
             return True
-        monkeypatch.setattr(group_controls, "request_hard_interrupt", interrupt)
+        monkeypatch.setattr("agent.interrupt_compat.request_hard_interrupt", interrupt)
         identity = {"event_key": "original"}
         matrix = Mock()
         matrix.message_cancel.side_effect = lambda _: timeline.append("cancelled")
         event = message("$original", "original")
-        event._agentteams_message = SimpleNamespace(matrix=matrix, identity=identity, group_stopping=False)
+        if task_room:
+            identity = {"task_id": "exec-test", "team_id": "team", "generation": 1}
+            event._agentteams_recovery = identity
+        else:
+            event._agentteams_message = SimpleNamespace(matrix=matrix, identity=identity, group_stopping=False)
+        report = Mock(side_effect=lambda _: timeline.append("blocked") or True)
+        monkeypatch.setattr(group_controls, "report_task_stop", report)
         event._agentteams_task_turn = SimpleNamespace(progress=SimpleNamespace(run_id="message-run"), supplements={})
         runner = SimpleNamespace(_running_agents={"selected-session": agent, "other-session": NativeAgent()})
         adapter = SimpleNamespace(_message_handler=SimpleNamespace(__self__=runner))
         async def native(_event, _session):
             await asyncio.wait_for(stopped.wait(), 1)
-            assert event._agentteams_message.group_stopping
+            if task_room:
+                assert event._agentteams_operator_stop
+            else:
+                assert event._agentteams_message.group_stopping
             timeline.append("native closed")
 
         await group_controls.run_group(adapter, event, "selected-session", native)
-        assert timeline == ["native closed", "cancelled", "stopped"]
+        assert timeline == ["native closed", "blocked" if task_room else "cancelled", "stopped"]
+        if task_room:
+            assert advertise.call_args.kwargs["task"] == identity
+            report.assert_called_once_with(identity)
         group.close.assert_called_once_with("stopped")
 
     asyncio.run(check())
