@@ -157,8 +157,6 @@ class PendingInputs:
                     elif mode == "resume":
                         busy.add(room)
                         await self.resume(key, claimed, live.get(key), history.get(room, []))
-                    elif mode == "verify":
-                        busy.add(room)
                 except Exception as exc:
                     busy.add(room)
                     logger.warning("Matrix work %s remains pending (%s)", key, type(exc).__name__)
