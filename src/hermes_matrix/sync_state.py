@@ -7,6 +7,7 @@ from mautrix.types import EventType
 from task_coordination import requires_room_history
 from task_recovery import RecoveryConflict
 from worker_matrix_state import WorkerMatrix, matrix_event_key
+from runtime_control import GROUP_CONTROL_EVENT
 
 
 _decoding = ContextVar("hermes_sync_decoding", default=None)
@@ -112,6 +113,11 @@ class NativeSync:
                 timeline = entry["timeline"]
                 inputs = []
                 for raw in timeline.get("events", []):
+                    if raw.get("type") == GROUP_CONTROL_EVENT:
+                        item = await self.prepare_group(room, raw)
+                        if item:
+                            inputs.append(item)
+                        continue
                     slot = futures.get((room, raw["event_id"]))
                     if slot is None:
                         continue
@@ -177,3 +183,7 @@ class NativeSync:
                     forget_failed_input(self.adapter, event_id)
             await asyncio.gather(*(done for _, _, _, done in held), return_exceptions=True)
             raise
+
+    async def prepare_group(self, room, raw):
+        prepare = getattr(self.matrix, "prepare_group_input", None)
+        return await asyncio.to_thread(prepare, room, str(self.client.mxid), raw) if prepare else None
