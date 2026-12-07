@@ -585,6 +585,11 @@ class MatrixAdapter(_NativeMatrixAdapter):
         finally:
             if self._direct_runs.get(room) is run:
                 self._direct_runs.pop(room)
+            from hermes_matrix.task_inputs import close
+            close(event)
+            ordinary = getattr(event, "_agentteams_message", None)
+            if run["stopped"] and ordinary:
+                await asyncio.to_thread(ordinary.matrix.message_cancel, ordinary.identity)
             await self._execution_status(run, "stopped" if run["stopped"] else status)
 
     async def _restore_assistant_reply(self, event, raw):
@@ -644,16 +649,38 @@ class MatrixAdapter(_NativeMatrixAdapter):
             if action == "steer":
                 return await super().handle_message(event)
             return
+        runner = getattr(self._message_handler, "__self__", None)
         if action == "steer" and not getattr(event, "media_urls", None):
             if not event.text.strip():
                 return
-            # Use the native command path: it owns steering, source context and
-            # the queued follow-up when completion wins the boundary race.
+            from hermes_matrix.task_inputs import supplement_text
+            text = supplement_text(event.message_id, event.text)
+            active = run["event"]
+            turn = getattr(active, "_agentteams_task_turn", None)
+            ordinary = getattr(active, "_agentteams_message", None)
+            if ordinary and turn and self._session_receipts:
+                from worker_matrix_state import matrix_event_key
+                key = matrix_event_key(run["room"], event.message_id)
+                snapshot = await asyncio.to_thread(ordinary.matrix.native_input, key)
+                if snapshot.get("current") or key in turn.supplements:
+                    return
+                agent = runner._running_agents.get(run["session_key"]) if runner else None
+                while agent is None and not run["task"].done():
+                    await asyncio.sleep(0.05)
+                    agent = runner._running_agents.get(run["session_key"]) if runner else None
+                if agent is not None and not run["task"].done():
+                    turn.supplements[key] = {"text": text, "agent": agent, "direct_receipts": self._session_receipts,
+                                             "room": run["room"], "event_id": event.message_id}
+                    if agent.steer(text, ticket=key):
+                        return
+                    turn.supplements.pop(key, None)
+
+            # The native command owns unmanaged steering and the queued
+            # follow-up when completion wins admission.
             from copy import copy
             command = copy(event)
-            command.text = "/steer " + event.text
+            command.text = "/steer " + text
             return await super().handle_message(command)
-        runner = getattr(self._message_handler, "__self__", None)
         # The native runner owns a worker thread. Cancelling its asyncio waiter
         # would leave shell/MCP work alive; request its hard interrupt instead.
         from agent.interrupt_compat import request_hard_interrupt
@@ -661,6 +688,9 @@ class MatrixAdapter(_NativeMatrixAdapter):
             agent = runner._running_agents.get(run["session_key"]) if runner else None
             if agent is not None and request_hard_interrupt(agent):
                 run["stopped"] = True
+                ordinary = getattr(run["event"], "_agentteams_message", None)
+                if ordinary:
+                    ordinary.group_stopping = True
                 await self._execution_status(run, "stopping")
                 break
             await asyncio.sleep(0.05)
@@ -669,7 +699,7 @@ class MatrixAdapter(_NativeMatrixAdapter):
             inputs = [*run["inputs"], event.text]
             event._agentteams_inputs = inputs
             event._agentteams_input_ids = [*run.get("input_ids", [run["event"].message_id]), event.message_id]
-            event.text = "Continue the original request using the supplementary information below. Preserve earlier results and conversation context.\n\n" + "\n\n".join(
+            event.text = "Keep earlier requirements unless the user explicitly changes them. Preserve completed work and address the original request and these supplements in one final response.\n\n" + "\n\n".join(
                 f"[Message {identity}]\n{text}" for identity, text in zip(event._agentteams_input_ids, inputs))
             if self._session_receipts:
                 await asyncio.to_thread(self._session_receipts.link, event.source.chat_id, event.message_id, event._agentteams_input_ids)

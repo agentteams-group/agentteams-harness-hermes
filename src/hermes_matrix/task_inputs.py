@@ -9,6 +9,13 @@ from task_recovery import Recovery
 from worker_matrix_state import matrix_event_key
 
 
+def supplement_text(event_id, body):
+    return (f"[Message {event_id}]\nThis is a supplement to the current request. "
+            "Keep earlier requirements unless the user explicitly changes them and preserve completed work. "
+            "Address the original request and all applicable supplements in one final response.\n\n"
+            + body)
+
+
 async def steer(adapter, entry):
     run = adapter._task_runs.get(entry['room_id'])
     if not run:
@@ -35,45 +42,57 @@ async def steer(adapter, entry):
     from worker_matrix_state import WorkerMatrix
     if not await asyncio.to_thread(admit_native_supplement, WorkerMatrix('hermes'), key):
         return True
-    text = '[Message ' + entry['event_id'] + ']\n' + content['body']
+    text = supplement_text(entry['event_id'], content['body'])
     if not agent.steer(text, ticket=key):
         return False
     turn.supplements[key] = {'entry': entry, 'text': text, 'agent': agent}
     return True
 
 
+def _has_supplement(messages, text):
+    return any(row.get("role") == "user" and row.get("display_kind") == "steer"
+               and text in (row.get("api_content") or str(row.get("content", "")))
+               for row in messages)
+
+
 def commit(turn, agent, messages, conversation_history):
     candidates = {key: item for key, item in list(turn.supplements.items())
                   if item.get("group_receipts") is None
-                  and any(row.get('role') == 'user' and item['text'] in str(row.get('content', '')) for row in messages)}
+                  and _has_supplement(messages, item["text"])}
     if not candidates:
         return
     agent._ensure_db_session()
     agent._persist_session(messages, conversation_history)
-    _acknowledge(turn, agent, candidates)
+    _acknowledge(turn, agent, {key: item for key, item in candidates.items() if key in turn.supplements})
 
 
-def confirm_group_inputs(turn, agent, messages):
+def confirm_persisted_inputs(turn, agent):
     candidates = {key: item for key, item in list(turn.supplements.items())
-                  if item.get("group_receipts") is not None and item["agent"] is agent
-                  and any(row.get('role') == 'user' and item['text'] in str(row.get('content', '')) for row in messages)}
+                  if item["agent"] is agent}
     if candidates:
-        _acknowledge(turn, agent, candidates)
+        rows = agent._session_db.get_messages(agent.session_id, include_ancestors=True)
+        _acknowledge(turn, agent, {key: item for key, item in candidates.items()
+                                  if _has_supplement(rows, item["text"])}, rows=rows)
 
 
-def _acknowledge(turn, agent, candidates):
+def _acknowledge(turn, agent, candidates, *, rows=None):
+    if not candidates:
+        return
     from worker_matrix_state import WorkerMatrix
     matrix = WorkerMatrix('hermes')
-    rows = agent._session_db.get_messages(agent.session_id, include_ancestors=True)
+    if rows is None:
+        rows = agent._session_db.get_messages(agent.session_id, include_ancestors=True)
     digest = Recovery.digest({'session_id': agent.session_id, 'messages': rows})
     for key, item in candidates.items():
-        if not any(row.get('role') == 'user' and item['text'] in str(row.get('content', '')) for row in rows):
+        if not _has_supplement(rows, item["text"]):
             raise RuntimeError('Hermes has not persisted the supplementary input')
         snapshot = matrix.native_input(key)
         if not matrix.native_current(snapshot, agent.session_id, digest):
             matrix.native_committed(key, snapshot, agent.session_id, digest)
         if item.get("group_receipts") is not None:
             item["group_receipts"].put(item["control"])
+        elif item.get("direct_receipts") is not None:
+            item["direct_receipts"].enqueue(item["room"], item["event_id"])
         else:
             retire_native_supplement(matrix, key)
         agent.withdraw_steer(key)

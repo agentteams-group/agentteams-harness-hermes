@@ -77,6 +77,10 @@ class InputCommitSmoke(TestCase):
         turn = SimpleNamespace(supplements={"group-key": {"text": text, "agent": agent,
             "control": control, "group_receipts": receipts}})
         message = steer_user_row(text)
+        # The live SDK can store the original request for display and retain
+        # the exact merged supplementary input only in the replay sidecar.
+        message["api_content"] = message["content"]
+        message["content"] = messages[0]["content"]
         messages.append(message)
         token = current_turn.set(turn)
         try:
@@ -114,6 +118,29 @@ class InputCommitSmoke(TestCase):
                     commit_input(agent, messages, [])
                 if failure != "fact-write":
                     self.matrix.native_committed.assert_not_called()
+
+    def test_direct_supplement_receipts_follow_each_persisted_event(self):
+        from types import SimpleNamespace
+        from agent.prompt_builder import steer_user_row
+        from hermes_matrix.task_inputs import commit, supplement_text
+
+        agent, messages = self.agent(), self.messages()
+        receipts = Mock()
+        turn = SimpleNamespace(supplements={})
+        for event_id in ('$one', '$two'):
+            text = supplement_text(event_id, 'same text')
+            turn.supplements[event_id] = {'text': text, 'agent': agent, 'direct_receipts': receipts,
+                                          'room': '!room:test', 'event_id': event_id}
+            messages.append(steer_user_row(text))
+        with patch('worker_matrix_state.WorkerMatrix', return_value=self.matrix), \
+                patch('hermes_matrix.task_inputs.retire_native_supplement'):
+            with patch.object(agent, '_persist_session', side_effect=OSError('native write failed')):
+                with self.assertRaisesRegex(OSError, 'native write failed'):
+                    commit(turn, agent, messages, [])
+                receipts.enqueue.assert_not_called()
+            commit(turn, agent, messages, [])
+        self.assertEqual([call.args for call in receipts.enqueue.call_args_list],
+                         [('!room:test', '$one'), ('!room:test', '$two')])
 
     def test_old_same_event_row_does_not_prove_a_failed_current_native_save(self):
         agent, old = self.agent(), self.messages()

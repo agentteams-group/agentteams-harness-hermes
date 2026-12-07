@@ -4,6 +4,8 @@ import asyncio
 from importlib.util import find_spec
 from queue import SimpleQueue
 
+from hermes_matrix.task_inputs import supplement_text
+
 def report_task_stop(identity):
     from hermes_matrix.public_tasks import common
     task_id = identity["task_id"]
@@ -67,7 +69,7 @@ async def run_group(adapter, event, session_key, run_native):
                     stop = pending.pop(0)
                 else:
                     key = control["key"]
-                    text = f"[Message {control['event_id']}]\n{control['body']}"
+                    text = supplement_text(control['event_id'], control['body'])
                     turn.supplements[key] = {"text": text, "agent": agent, "control": control,
                                              "group_receipts": receipts}
                     if not agent.steer(text, ticket=key):
