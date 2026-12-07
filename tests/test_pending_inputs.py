@@ -1,4 +1,5 @@
 import asyncio
+import sys
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, call
 
@@ -27,7 +28,9 @@ def test_fenced_input_does_not_block_the_next_message_in_the_room():
     inputs.resume.assert_awaited_once_with("next", claimed, None, [])
 
 
-def test_retained_direct_stop_only_reaches_its_original_run():
+def test_retained_direct_stop_only_reaches_its_original_run(monkeypatch):
+    monkeypatch.setitem(sys.modules, "gateway.platforms.event", SimpleNamespace(MessageEvent=SimpleNamespace))
+
     async def run():
         room, sender, worker = "!room:test", "@person:test", "@worker:test"
         source = SimpleNamespace(chat_id=room, user_id=sender)
