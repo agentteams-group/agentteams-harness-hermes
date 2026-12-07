@@ -165,6 +165,22 @@ class PendingInputs:
         from task_coordination import IgnoredNotification, notification
         source = entry["input"]
         if "org.agentteams.coordination" not in source["content"]:
+            control = source["content"].get("com.agentteams.control")
+            if (not isinstance(control, dict) or control.get("action") != "stop"
+                    or control.get("agent_id") != self.adapter._user_id):
+                return
+            room, sender = entry["room_id"], source["sender"]
+            run = self.adapter._direct_runs.get(room)
+            if (not run or run["task"].done() or run["event"].message_id != control.get("run_id")
+                    or run["event"].source.user_id != sender
+                    or not await self.permitted(room, sender)):
+                return
+            from gateway.platforms.event import MessageEvent
+            event = MessageEvent(text=source["content"].get("body", ""),
+                source=self.adapter.build_source(chat_id=room, chat_type="dm", user_id=sender),
+                message_id=entry["event_id"], raw_message=source["content"], allow_gateway_control=False)
+            await self.adapter.handle_message(event)
+            self.running.add(key)
             return
         try:
             packet = await asyncio.to_thread(notification, source["content"], entry["room_id"],
