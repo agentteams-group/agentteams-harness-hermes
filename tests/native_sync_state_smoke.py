@@ -22,10 +22,7 @@ from task_recovery import RecoveryConflict, RecoveryUnavailable
 from worker_matrix_state import WorkerMatrix, matrix_event_key
 
 
-class MatrixFixture:
-    consumer = WorkerMatrix.consumer
-    sync = WorkerMatrix.sync
-
+class MatrixFixture(WorkerMatrix):
     def __init__(self):
         self.runtime = "hermes"
         self.recovery = SimpleNamespace(process="actual-start")
@@ -60,7 +57,12 @@ class MatrixFixture:
             if key not in self.snapshot["state"]["pending"]:
                 self.snapshot["state"]["pending"].append(key)
         self.snapshot["state"]["consumers"]["native"] = consumer
-        self.snapshot["state"]["rooms"].update(rooms or {})
+        for room_id, room in (rooms or {}).items():
+            previous = self.snapshot["state"]["rooms"].get(room_id, {})
+            room.setdefault("backfill", {})
+            for gap in room.get("gaps", []):
+                room["backfill"].setdefault(gap, previous.get("backfill", {}).get(gap, {"from_token": gap}))
+            self.snapshot["state"]["rooms"][room_id] = room
         self.last_inputs = inputs
         return self.start()
 
@@ -127,6 +129,30 @@ class NativeSyncTests(unittest.IsolatedAsyncioTestCase):
         polled = await self.client.sync(since="stale-native-cache", timeout=30000)
         return await self.adapter._absorb_sync(self.client, polled)
 
+    async def test_startup_replays_compacted_input_without_dispatching_it_again(self):
+        old = event("$retired")
+        key = matrix_event_key("!room:test", old["event_id"])
+        self.matrix.inputs[key] = {
+            "room_id": "!room:test", "event_id": "$retired",
+            "input": {"sender": old["sender"], "type": old["type"],
+                      "origin_server_ts": old["origin_server_ts"], "content": None},
+            "intent": "message", "work": {"kind": "message"},
+            "execution": {"state": "completed"}, "retired_content_sha256": "fixture-digest",
+        }
+        ingest = self.matrix.ingest
+        def checked_ingest(snapshot, consumer, inputs, rooms=None):
+            retained, fresh = inputs
+            assert retained["input"]["content"]["body"] == old["content"]["body"]
+            assert retained["input"]["origin_server_ts"] == old["origin_server_ts"]
+            assert retained["work"] == {"kind": "message"}
+            assert "execution" not in retained and "retired_content_sha256" not in retained
+            assert fresh["event_id"] == "$fresh"
+            return ingest(snapshot, consumer, inputs, rooms)
+        self.matrix.ingest = checked_ingest
+        await self.absorb(response(old, event("$fresh"), next_batch="restored"))
+        assert self.admitted == ["$fresh"]
+        assert await self.client.sync_store.get_next_batch() == "restored"
+
     async def test_verified_task_control_runs_while_ordinary_chat_waits_for_history(self):
         raw = event("$task-wake")
         raw["type"] = "org.agentteams.coordination"
@@ -142,6 +168,29 @@ class NativeSyncTests(unittest.IsolatedAsyncioTestCase):
         assert self.admitted == ["$task-wake"]
         assert self.matrix.snapshot["state"]["rooms"]["!room:test"]["gaps"] == ["history"]
         assert len(self.matrix.snapshot["state"]["pending"]) == 2
+
+    async def test_completed_boundary_does_not_hold_fresh_matrix_input(self):
+        self.matrix.snapshot["state"]["rooms"]["!room:test"] = {
+            "gaps": ["history"], "backfill": {"history": {"from_token": "history", "boundary": True}},
+        }
+        await self.absorb(response(event("$fresh")))
+        assert self.admitted == ["$fresh"]
+        assert not self.shared.history_pending
+        assert await self.client.sync_store.get_next_batch() == "next"
+
+    async def test_startup_restore_commits_the_batch_before_deferring_native_dispatch(self):
+        runner = SimpleNamespace(_startup_restore_in_progress=True)
+        self.adapter._message_handler = SimpleNamespace(__self__=runner)
+        await self.absorb(response(event("$during-startup"), next_batch="startup"))
+
+        key = matrix_event_key("!room:test", "$during-startup")
+        assert key in self.matrix.snapshot["state"]["pending"]
+        assert not self.admitted
+        assert await self.client.sync_store.get_next_batch() == "startup"
+
+        runner._startup_restore_in_progress = False
+        await self.absorb(response(event("$after-startup"), next_batch="ready"))
+        assert self.admitted == ["$after-startup"]
 
     async def test_task_room_supplement_does_not_wait_for_chat_history(self):
         self.room_authority.return_value = {"taskId": "main"}

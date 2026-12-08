@@ -39,15 +39,32 @@ class HistoryTests(unittest.IsolatedAsyncioTestCase):
         self.adapter._processed_events_set.add("$latest")
         assert await recover_history(self.shared) == {}
         params = self.client.api.request.await_args.kwargs["query_params"]
-        assert params["dir"] == "b" and params["from"] == "history"
+        assert params["dir"] == "b" and params["from"] == "history" and int(params["limit"]) == 50
         page = self.matrix.backfill.call_args.args[1]
         assert [i["event_id"] for i in page["inputs"]] == ["$latest", "$context", "$anchor"]
         assert [i["intent"] for i in page["inputs"]] == ["message", "context", "message"]
         assert "native_commit" not in page["inputs"][-1]
         assert page["from_token"] == "history" and page["next_token"] == "older"
+        assert page["scanned"] == 5
         assert self.admitted == []
         assert self.adapter._history.event_ids(self.room) == []
         assert self.adapter._processed_events_set == {"$latest"}
+
+    async def test_compacted_anchor_keeps_coverage_without_enqueuing_old_message(self):
+        anchor = self.message("$anchor")
+        self.matrix.inputs[matrix_event_key(self.room, "$anchor")] = {
+            "room_id": self.room, "event_id": "$anchor", "intent": "message",
+            "input": {"sender": anchor["sender"], "type": anchor["type"],
+                      "origin_server_ts": anchor["origin_server_ts"], "content": None},
+            "retired_content_sha256": "fixture-digest", "execution": {"state": "completed"},
+        }
+        self.page([self.message("$latest"), anchor, self.message("$already-covered")])
+        assert await recover_history(self.shared) == {}
+        page = self.matrix.backfill.call_args.args[1]
+        assert [i["event_id"] for i in page["inputs"]] == ["$latest", "$anchor"]
+        assert page["inputs"][-1]["input"]["content"]["body"] == anchor["content"]["body"]
+        assert self.admitted == []
+        assert self.matrix.inputs[matrix_event_key(self.room, "$anchor")]["input"]["content"] is None
 
     async def test_actual_decoder_identity_and_errors_guard_entire_page(self):
         raw = self.message("$encrypted")

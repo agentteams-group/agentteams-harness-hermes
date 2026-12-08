@@ -9,19 +9,19 @@ from task_recovery import RecoveryConflict
 from worker_matrix_history import backfill_round
 from worker_matrix_state import matrix_event_key
 
-from hermes_matrix.sync_state import Admission, _admission
+from hermes_matrix.sync_state import Admission, _admission, replay_input
 
 
 async def recover_history(sync):
     joined = None
 
-    async def fetch(room, token):
+    async def fetch(room, token, limit):
         nonlocal joined
         if joined is None:
             joined = set(await sync.client.get_joined_rooms())
         if room not in joined or not await sync.adapter._is_allowed_matrix_room_event(room):
             raise RecoveryConflict("History room is outside current membership or policy")
-        page = await sync.client.get_messages(RoomID(room), PaginationDirection.BACKWARD, from_token=token)
+        page = await sync.client.get_messages(RoomID(room), PaginationDirection.BACKWARD, from_token=token, limit=limit)
         if page.start != token:
             raise RecoveryConflict("Matrix history response has a different starting token")
         return page.events, page.end
@@ -38,14 +38,12 @@ async def recover_history(sync):
                     inputs.append(item)
                 continue
             saved = await asyncio.to_thread(sync.matrix.input, matrix_event_key(room, event_id))
-            if saved:
-                if saved["room_id"] != room or saved["event_id"] != event_id:
-                    raise RecoveryConflict("Retained history input does not match its source")
-                inputs.append({k: saved[k] for k in ("room_id", "event_id", "input", "intent", "work") if k in saved})
+            if saved and saved["input"].get("content") is not None:
+                inputs.append(replay_input(saved, room, native))
                 if event_id == until:
                     break
                 continue
-            if event_id == until:
+            if not saved and event_id == until:
                 raise RecoveryConflict("Known history anchor is missing from the shared store")
             if native.type == EventType.ROOM_ENCRYPTED:
                 if not sync.client.crypto:
@@ -57,6 +55,11 @@ async def recover_history(sync):
                 continue
             if isinstance(native.content, BaseMessageEventContentFuncs):
                 native.content.trim_reply_fallback()  # Same normalization as mautrix Syncer.dispatch_event.
+            if saved:
+                inputs.append(replay_input(saved, room, native))
+                if event_id == until:
+                    break
+                continue
             item = await classify(sync.adapter, native)
             if item:
                 inputs.append(item)

@@ -17,7 +17,7 @@ class OrdinaryTests(unittest.IsolatedAsyncioTestCase):
         self.key = "durable-key"
         self.identity = {"event_key": self.key, "generation": 2, "instance_id": "container", "process_id": "process"}
         self.matrix = Mock()
-        self.matrix.load.return_value = {"state": {"pending": [self.key]}}
+        self.matrix.load.return_value = {"state": {"pending": [self.key], "rooms": {}}}
         self.entry = {"input": {"sender": "@person:test", "content": {"msgtype": "m.text", "body": "hello"}},
                       "event_id": "$source", "room_id": "!room:test", "intent": "message"}
         self.matrix.input.return_value = self.entry
@@ -88,7 +88,7 @@ class OrdinaryTests(unittest.IsolatedAsyncioTestCase):
         self.adapter._recover_tasks = AsyncMock()
         self.entry.update(intent="task_notification", work={"kind":"task", "team_id":"team", "task_id":"T"})
         packet = {"meta":{"teamharness_coordination":{"kind":"task_assigned","task_id":"T"}}}
-        room = {"gaps":["older-page"]}
+        room = {"gaps": ["older-page"], "backfill": {"older-page": {"from_token": "older-page"}}}
         self.matrix.load.return_value["state"]["rooms"] = {"!room:test":room}
         with patch("task_coordination.notification", return_value=packet) as verified:
             await self.ordinary.drain()
@@ -110,7 +110,7 @@ class OrdinaryTests(unittest.IsolatedAsyncioTestCase):
         self.entry.update(intent="control")
         self.entry["input"]["type"] = "m.room.message"
         self.entry["input"]["content"]["org.agentteams.coordination"] = {}
-        room = {"gaps": ["older-page"]}
+        room = {"gaps": ["older-page"], "backfill": {"older-page": {"from_token": "older-page"}}}
         self.matrix.load.return_value["state"]["rooms"] = {"!room:test": room}
         packet = {"text": "Canonical handoff", "meta": {"teamharness_coordination": {"kind": "handoff"}}}
         with patch("task_coordination.notification", return_value=packet) as verified:

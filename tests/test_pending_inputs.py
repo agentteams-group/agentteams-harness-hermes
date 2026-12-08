@@ -8,6 +8,22 @@ import pytest
 from hermes_matrix.message_execution import PendingInputs
 
 
+def test_startup_restore_defers_pending_work_until_the_gateway_can_execute_it():
+    runner = SimpleNamespace(_startup_restore_in_progress=True)
+    matrix = Mock()
+    matrix.load.return_value = {"state": {"pending": []}}
+    inputs = PendingInputs(SimpleNamespace(_message_handler=SimpleNamespace(__self__=runner)), matrix)
+
+    async def check():
+        await inputs.drain()
+        matrix.load.assert_not_called()
+        runner._startup_restore_in_progress = False
+        await inputs.drain()
+        matrix.load.assert_called_once_with()
+
+    asyncio.run(check())
+
+
 def test_fenced_input_does_not_block_the_next_message_in_the_room():
     matrix = Mock()
     matrix.load.return_value = {"state": {"pending": ["fenced", "next"]}}

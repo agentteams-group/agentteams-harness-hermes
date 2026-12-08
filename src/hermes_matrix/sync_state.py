@@ -2,19 +2,24 @@
 import asyncio
 from contextvars import ContextVar
 import os
+import logging
 from pathlib import Path
 
 from mautrix.client.syncer import SyncStream
 from mautrix.types import EventType
 from task_coordination import requires_room_history
 from task_recovery import RecoveryConflict
+from worker_matrix_history import history_blocking
+from worker_matrix_raw import intake_quarantine_entry
 from worker_matrix_state import WorkerMatrix, matrix_event_key
 from runtime_control import GROUP_CONTROL_EVENT
+from hermes_matrix.message_execution import native_gateway_restoring
 
 
 _decoding = ContextVar("hermes_sync_decoding", default=None)
 _admission = ContextVar("hermes_sync_admission", default=None)
 _TIMELINE = SyncStream.JOINED_ROOM | SyncStream.TIMELINE
+logger = logging.getLogger(__name__)
 
 
 class Admission:
@@ -42,6 +47,26 @@ def forget_failed_input(adapter, event_id):
         adapter._processed_events.remove(event_id)
 
 
+def replay_input(prior, room, event):
+    """Resubmit native source bytes; Controller checks the retained digest."""
+    event_id = str(event.event_id)
+    if prior["room_id"] != room or prior["event_id"] != event_id:
+        raise RecoveryConflict("Retained Matrix input does not match its source")
+    item = {k: prior[k] for k in ("room_id", "event_id", "input", "intent", "work") if k in prior}
+    if prior["input"].get("content") is not None:
+        return item
+    # A completed input can be compacted while keeping execution metadata
+    # and the room anchor. The compact record is not an ingest payload.
+    if not prior.get("retired_content_sha256") or event.type != EventType.ROOM_MESSAGE:
+        raise RecoveryConflict("Retained Matrix source cannot be replayed safely")
+    content = event.content.serialize() if hasattr(event.content, "serialize") else None
+    if not isinstance(content, dict):
+        raise RecoveryConflict("Decoded Matrix source is unavailable for replay")
+    item["input"] = {"sender": str(event.sender), "type": str(event.type),
+                     "origin_server_ts": int(event.timestamp or 0), "content": content}
+    return item
+
+
 class NativeSync:
     def __init__(self, adapter, client):
         self.adapter, self.client = adapter, client
@@ -51,6 +76,7 @@ class NativeSync:
         self.poll_immediately = False
         self.history_pending = False
         self.group_control_recovery = False
+        self.intake_quarantine = False
         self.dispatch_event = self.client.dispatch_event
         self.prompt_inputs = None
         from hermes_matrix.prompt_origin import SIGNER_ENV
@@ -66,6 +92,7 @@ class NativeSync:
             try:
                 snapshot = await asyncio.to_thread(self.matrix.load)
                 self.group_control_recovery = snapshot.get("group_control_recovery") is True
+                self.intake_quarantine = snapshot.get("intake_quarantine") == 1
                 self.consumer = self.matrix.consumer(snapshot, account=str(self.client.mxid),
                     device=str(self.client.device_id or ""), format="mautrix/sync-v3")
                 kwargs["since"] = self.consumer["token"] or None
@@ -96,7 +123,33 @@ class NativeSync:
     async def absorb(self, data, dispatch):
         if data is not self.response or self.consumer is None:
             raise RecoveryConflict("Sync response has no matching shared cursor")
+        quarantine = {}
         rooms = data.get("rooms", {}).get("join", {})
+        clean = data
+        if (self.intake_quarantine and getattr(self.adapter, "_e2ee_mode", None) == "off"
+                and getattr(self.client, "crypto", None) is None):
+            permitted_rooms = {}
+            for room, entry in rooms.items():
+                timeline = entry.get("timeline")
+                if timeline is None:
+                    permitted_rooms[room] = entry
+                    continue
+                permitted = []
+                for raw in timeline.get("events", []):
+                    if raw.get("type") != "m.room.encrypted":
+                        permitted.append(raw)
+                        continue
+                    if raw.get("room_id", room) != room:
+                        raise RecoveryConflict("Matrix returned an event for a different room")
+                    marker = intake_quarantine_entry(room, raw, "unsupported_encrypted_event")
+                    key = (room, marker["event_id"])
+                    if key in quarantine and quarantine[key] != marker:
+                        raise RecoveryConflict("Conflicting unsupported Matrix evidence")
+                    quarantine[key] = marker
+                permitted_rooms[room] = {**entry, "timeline": {**timeline, "events": permitted}}
+            if quarantine:
+                rooms = permitted_rooms
+                clean = {**data, "rooms": {**data["rooms"], "join": rooms}}
         futures = {(room, raw["event_id"]): asyncio.get_running_loop().create_future()
             for room, entry in rooms.items() for raw in entry.get("timeline", {}).get("events", [])
             if raw.get("type") in {"m.room.message", "m.room.encrypted", "m.reaction", "org.agentteams.coordination"}}
@@ -107,7 +160,7 @@ class NativeSync:
             # Withhold its early put_next_batch and capture decoded timeline work.
             decoding = _decoding.set(futures)
             try:
-                await dispatch({key: value for key, value in data.items() if key != "next_batch"})
+                await dispatch({key: value for key, value in clean.items() if key != "next_batch"})
                 if futures:
                     await asyncio.wait_for(asyncio.gather(*futures.values()), timeout=30)
             finally:
@@ -137,10 +190,10 @@ class NativeSync:
                         continue
                     key = matrix_event_key(room, str(event.event_id))
                     prior = await asyncio.to_thread(self.matrix.input, key)
-                    if prior and (key in snapshot["state"]["pending"] or prior.get("execution") or prior.get("native_commit")):
+                    if prior and (key in snapshot["state"]["pending"] or prior.get("execution") or prior.get("native_commit") or prior.get("retired_content_sha256")):
                         # Already indexed work is recovered from shared state. A
                         # put-before-CAS orphan alone is not evidence of admission.
-                        inputs.append({k: prior[k] for k in ("room_id", "event_id", "input", "intent", "work") if k in prior})
+                        inputs.append(replay_input(prior, room, event))
                         continue
                     admission = Admission()
                     scope = _admission.set(admission)
@@ -163,31 +216,45 @@ class NativeSync:
                         _admission.reset(scope)
                 timelines.append({"room_id": room, "inputs": inputs, "limited": bool(timeline.get("limited")),
                     "prev_batch": timeline.get("prev_batch")})
-            saved = await asyncio.to_thread(self.matrix.sync, snapshot, self.consumer, data.get("next_batch"), timelines)
+            saved = await asyncio.to_thread(self.matrix.sync, snapshot, self.consumer, data.get("next_batch"), timelines,
+                                            **({"quarantine": list(quarantine.values())} if quarantine else {}))
             committed = True
+            for room, _ in quarantine:
+                logger.warning("Matrix input quarantined in %s: unsupported_encrypted_event", room)
             if self.prompt_inputs:
                 import yaml
                 runtime = yaml.safe_load(Path(os.environ["TEAMHARNESS_RUNTIME_CONFIG"]).read_text())
                 room = (runtime.get("team") or {}).get("teamRoomId")
                 if room and runtime["member"].get("role") == "team_leader":
-                    self.prompt_inputs.observe(self.consumer["token"], data, room)
+                    self.prompt_inputs.observe(self.consumer["token"], clean, room)
             for event_id, room, admission, dispatched in held:
-                if (saved["state"]["rooms"].get(room, {}).get("gaps") and admission.item
-                        and await asyncio.to_thread(requires_room_history, admission.item, str(self.adapter._user_id))):
-                    # The immutable input remains pending for recovery after pagination.
+                try:
+                    if admission.item and (
+                        native_gateway_restoring(self.adapter)
+                        or (history_blocking(saved, room, admission.item)
+                            and await asyncio.to_thread(requires_room_history, admission.item, str(self.adapter._user_id)))
+                    ):
+                        # Recover the durable input when the startup gate or history gap clears.
+                        dispatched.cancel()
+                        await asyncio.gather(dispatched, return_exceptions=True)
+                        forget_failed_input(self.adapter, event_id)
+                    else:
+                        admission.release.set()
+                        await dispatched
+                        if admission.error:
+                            raise admission.error
+                except Exception as error:
+                    # The batch has committed. Leave only this event pending
+                    # and let other rooms release their already-durable work.
                     dispatched.cancel()
                     await asyncio.gather(dispatched, return_exceptions=True)
                     forget_failed_input(self.adapter, event_id)
-                else:
-                    admission.release.set()
-                    await dispatched
-                    if admission.error:
-                        raise admission.error
+                    logger.warning("Committed Matrix work pending in %s: %s", room, type(error).__name__)
             for event, source in deferred:
                 await asyncio.gather(*self.dispatch_event(event, source))
             await self.client.sync_store.put_next_batch(data["next_batch"])
             self.initialized = True
-            self.history_pending = any(room.get("gaps") for room in saved["state"]["rooms"].values())
+            self.history_pending = any(history_blocking(saved, room) for room in saved["state"]["rooms"])
             return data["next_batch"]
         except BaseException as error:
             self.error = error
