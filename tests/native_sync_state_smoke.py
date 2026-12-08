@@ -25,6 +25,7 @@ from worker_matrix_state import WorkerMatrix, matrix_event_key
 class MatrixFixture:
     consumer = WorkerMatrix.consumer
     sync = WorkerMatrix.sync
+    recover_group_controls = WorkerMatrix.recover_group_controls
 
     def __init__(self):
         self.runtime = "hermes"
