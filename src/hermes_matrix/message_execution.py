@@ -234,6 +234,9 @@ class PendingInputs:
     async def resume(self, key, claimed, native_event, history):
         from gateway.platforms.event import MessageEvent
         entry = claimed["input"]
+        if entry.get("promoted_for"):
+            from worker_matrix_state import dispatch_input
+            entry = dispatch_input(entry)
         room, event_id = entry["room_id"], entry["event_id"]
         sender, content = entry["input"]["sender"], entry["input"]["content"]
         runner = getattr(self.adapter._message_handler, "__self__", None)
@@ -255,7 +258,7 @@ class PendingInputs:
         elif claimed["execution"].get("checkpoint"):
             native_event.text = claimed["resume_text"] + "\n" + native_event.text
         from hermes_matrix.task_inputs import steer
-        if await steer(self.adapter, entry) is not None:
+        if not entry.get("promoted_for") and await steer(self.adapter, entry) is not None:
             return
         session_key = runner._session_key_for_source(native_event.source)
         if runner._is_session_running(session_key) or session_key in self.adapter._active_sessions:
