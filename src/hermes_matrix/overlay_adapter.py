@@ -456,6 +456,7 @@ class MatrixAdapter(_NativeMatrixAdapter):
     async def _process_message_background(self, event, session_key):
         if os.getenv("AGENTTEAMS_CONTROLLER_URL") and os.getenv("AGENTTEAMS_PLUGIN_DIR"):
             from hermes_matrix.public_tasks import common, install, task_turn
+            from hermes_matrix.prompt_origin import terminal_turn
             install()
             public_event = (getattr(event, "_task_protocol_meta", {}) or {}).get("teamharness_coordination")
             recovered = getattr(event, "_agentteams_recovery", None)
@@ -500,19 +501,22 @@ class MatrixAdapter(_NativeMatrixAdapter):
                 display = None if (public_event or {}).get('kind') == 'assistant_digest' else MatrixProgress(self._send_room_message, event)
                 display_token = current_progress.set(display)
                 failed = False
+                turn = None
                 try:
-                    with task_turn(event, prepared, progress=display) as turn:
-                        if public_event:
-                            trace_event("coordination.native_begin", event_id=event.message_id,
-                                        coordination_id=public_event.get("id", ""), phase=public_event["kind"])
-                        return await self._process_native_message_background(event, session_key)
+                    origin = getattr(event, "_agentteams_prompt_origin", "")
+                    async with terminal_turn(origin):
+                        with task_turn(event, prepared, progress=display) as turn:
+                            if public_event:
+                                trace_event("coordination.native_begin", event_id=event.message_id,
+                                            coordination_id=public_event.get("id", ""), phase=public_event["kind"])
+                            return await self._process_native_message_background(event, session_key)
                 except BaseException:
                     failed = True
                     raise
                 finally:
                     try:
                         if display:
-                            await display.finish(failed=failed, phase_complete=turn.phase_complete)
+                            await display.finish(failed=failed, phase_complete=bool(turn and turn.phase_complete))
                     except Exception:
                         logger.exception('Matrix native progress delivery failed')
                     finally:

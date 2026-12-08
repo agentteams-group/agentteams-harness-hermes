@@ -591,7 +591,8 @@ def bridge_openclaw_to_hermes(
     if member.get("runtime") == "hermes":
         # Shared task/artifact paths belong to the Worker, not the SDK's private
         # session/config directory or a previous Harness's local setting.
-        terminal["cwd"] = str(hermes_home.parent)
+        terminal["cwd"] = str(hermes_home.parent / "workspace" if os.getenv("AGENTTEAMS_HERMES_PROMPT_ORIGIN_SIGNER")
+                              else hermes_home.parent)
     else:
         terminal.setdefault("cwd", str(hermes_home))
 
@@ -652,6 +653,13 @@ def bridge_openclaw_to_hermes(
     # convention (and what `hermes init` writes) is ``SOUL.md`` at the
     # root of HERMES_HOME. We mirror copaw's flow so manager-side workflows
     # are identical across worker types.
+    if runtime.get("desired", {}).get("promptSource") == "workspace-v1":
+        bundle = Path(os.environ.get("AGENTTEAMS_PLUGIN_DIR", "/opt/agentteams/plugins/teamharness"))
+        role = member.get("role")
+        role_prompt = {"manager": "manager/AGENTS.md", "leader": "agent/leader.md", "team_leader": "agent/leader.md",
+                       "worker": "agent/worker.md", "remote-member": "agent/remote-member.md"}.get(role)
+        soul = (bundle / "prompts" / role_prompt).read_text() if role_prompt else ""
+        agents_md = ""
     if soul is not None:
         if os.getenv("AGENTTEAMS_AGENT_ROLE") == "manager" and agents_md:
             # SOUL is Hermes' native system prompt input. Bind the role there

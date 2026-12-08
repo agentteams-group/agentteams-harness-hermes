@@ -1,6 +1,8 @@
 """Commit admitted timeline inputs in Matrix order before releasing native work."""
 import asyncio
 from contextvars import ContextVar
+import os
+from pathlib import Path
 
 from mautrix.client.syncer import SyncStream
 from mautrix.types import EventType
@@ -50,6 +52,11 @@ class NativeSync:
         self.history_pending = False
         self.group_control_recovery = False
         self.dispatch_event = self.client.dispatch_event
+        self.prompt_inputs = None
+        from hermes_matrix.prompt_origin import SIGNER_ENV
+        if os.getenv(SIGNER_ENV):
+            from agentteams_prompt_origin import PromptInputs
+            self.prompt_inputs = PromptInputs()
 
     def install(self):
         native_sync = self.client.sync
@@ -158,6 +165,12 @@ class NativeSync:
                     "prev_batch": timeline.get("prev_batch")})
             saved = await asyncio.to_thread(self.matrix.sync, snapshot, self.consumer, data.get("next_batch"), timelines)
             committed = True
+            if self.prompt_inputs:
+                import yaml
+                runtime = yaml.safe_load(Path(os.environ["TEAMHARNESS_RUNTIME_CONFIG"]).read_text())
+                room = (runtime.get("team") or {}).get("teamRoomId")
+                if room and runtime["member"].get("role") == "team_leader":
+                    self.prompt_inputs.observe(self.consumer["token"], data, room)
             for event_id, room, admission, dispatched in held:
                 if (saved["state"]["rooms"].get(room, {}).get("gaps") and admission.item
                         and await asyncio.to_thread(requires_room_history, admission.item, str(self.adapter._user_id))):

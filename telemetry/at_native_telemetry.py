@@ -3,6 +3,7 @@ import inspect
 import logging
 import os
 import time
+from contextlib import contextmanager
 from at_trace_transport import incoming, _delivery
 import wrapt
 from opentelemetry import trace
@@ -92,19 +93,28 @@ def openai_content(module):
     # OpenAI instrumentation's prompt capture varies across SDK/provider paths.
     # Supply the actual SDK request to its generation span at on_start instead
     # of emitting a second generation (which would double-count usage).
-    def create(wrapped, instance, args, kwargs):
+    @contextmanager
+    def trace_request(kwargs):
+        from hermes_matrix.public_tasks import current_turn
+
+        turn = current_turn.get()
+        if turn and turn.workspace_prompt:
+            with bind({**telemetry._correlation.get(), "agentteams.private_model_request": True}):
+                yield
+            return
         token = telemetry._model_request.set(kwargs)
         try:
-            return wrapped(*args, **kwargs)
+            yield
         finally:
             telemetry._model_request.reset(token)
 
+    def create(wrapped, instance, args, kwargs):
+        with trace_request(kwargs):
+            return wrapped(*args, **kwargs)
+
     async def async_create(wrapped, instance, args, kwargs):
-        token = telemetry._model_request.set(kwargs)
-        try:
+        with trace_request(kwargs):
             return await wrapped(*args, **kwargs)
-        finally:
-            telemetry._model_request.reset(token)
 
     wrapt.wrap_function_wrapper(module, "Completions.create", create)
     wrapt.wrap_function_wrapper(module, "AsyncCompletions.create", async_create)

@@ -286,6 +286,10 @@ class PendingInputs:
             raise RecoveryConflict("Native session was superseded before admission")
         native_event._agentteams_message = NativeTurn(self.matrix, identity, sessions, work, view["config_generation"],
             view["checkpoint_digest"], session, store)
+        shared = getattr(self.adapter, "_shared_sync", None)
+        if shared and getattr(shared, "prompt_inputs", None):
+            native_event._agentteams_prompt_origin = shared.prompt_inputs.take(
+                {"room_id": room, "event_id": event_id, "sender": sender, "body": content.get("body")})
         self.running.add(key)
         try:
             await self.adapter.handle_message(native_event)

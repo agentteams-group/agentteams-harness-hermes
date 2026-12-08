@@ -33,6 +33,16 @@ WORKER_NAME="${AGENTTEAMS_WORKER_NAME:?AGENTTEAMS_WORKER_NAME is required}"
 # SOUL.md / skills / .hermes just like the openclaw worker.
 INSTALL_DIR="/root/agentteams-fs/agents"
 WORKSPACE="${AGENTTEAMS_WORKER_HOME:-${INSTALL_DIR}/${WORKER_NAME}}"
+if [[ -n "${AGENTTEAMS_HERMES_PROMPT_ORIGIN_SIGNER:-}" ]]; then
+    WORKSPACE="${AGENTTEAMS_WORKER_HOME:-/opt/agent-data/agents/${WORKER_NAME}}"
+    if [[ "${WORKSPACE##*/}" != "${WORKER_NAME}" ]]; then
+        echo "Protected Hermes home must end with the Worker name" >&2
+        exit 1
+    fi
+    INSTALL_DIR="${WORKSPACE%/*}"
+    mkdir -p "${WORKSPACE}/workspace"
+    export TERMINAL_CWD="${WORKSPACE}/workspace"
+fi
 export HOME="${WORKSPACE}"
 export AGENTTEAMS_WORKER_HOME="${WORKSPACE}"
 export TEAMHARNESS_SHARED_DIR="${WORKSPACE}/shared"
