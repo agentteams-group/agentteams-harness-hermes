@@ -570,14 +570,20 @@ class MatrixAdapter(_NativeMatrixAdapter):
                 return await run_group(self, event, session_key, super()._process_message_background)
             return await super()._process_message_background(event, session_key)
         room = event.source.chat_id
+        ordinary = getattr(event, "_agentteams_message", None)
+        shared_sync = getattr(self, "_shared_sync", None)
+        recoverable = ordinary is not None and getattr(shared_sync, "group_control_recovery", False)
+        if recoverable:
+            await asyncio.to_thread(ordinary.matrix.group_run, event.message_id, "start", room_id=room,
+                                    controllers=[event.source.user_id])
         run = {"event": event, "room": room, "task": asyncio.current_task(),
                "session_key": session_key, "stopped": False,
                "inputs": getattr(event, "_agentteams_inputs", [event.text]),
                "input_ids": getattr(event, "_agentteams_input_ids", [event.message_id])}
         self._direct_runs[room] = run
-        await self._execution_status(run, "running")
         status = "completed"
         try:
+            await self._execution_status(run, "running")
             return await super()._process_message_background(event, session_key)
         except BaseException:
             status = "failed"
@@ -585,11 +591,17 @@ class MatrixAdapter(_NativeMatrixAdapter):
         finally:
             if self._direct_runs.get(room) is run:
                 self._direct_runs.pop(room)
-            from hermes_matrix.task_inputs import close
-            close(event)
-            ordinary = getattr(event, "_agentteams_message", None)
-            if run["stopped"] and ordinary:
-                await asyncio.to_thread(ordinary.matrix.message_cancel, ordinary.identity)
+            try:
+                from hermes_matrix.task_inputs import close
+                close(event)
+                if run["stopped"] and ordinary:
+                    await asyncio.to_thread(ordinary.matrix.message_cancel, ordinary.identity)
+            finally:
+                if recoverable:
+                    try:
+                        await asyncio.to_thread(ordinary.matrix.group_run, event.message_id, "end")
+                    except (OSError, ValueError):
+                        logger.warning("Durable direct execution closure deferred", exc_info=True)
             await self._execution_status(run, "stopped" if run["stopped"] else status)
 
     async def _restore_assistant_reply(self, event, raw):
@@ -638,15 +650,17 @@ class MatrixAdapter(_NativeMatrixAdapter):
         action = control.get("action")
         if action not in {"stop", "steer"} or control.get("agent_id") != self._user_id:
             return
+        shared_sync = getattr(self, "_shared_sync", None)
+        retained_steer = action == "steer" and getattr(shared_sync, "group_control_recovery", False)
         run = self._direct_runs.get(event.source.chat_id)
         if not run or run["event"].message_id != control.get("run_id"):
-            if action == "steer":
+            if action == "steer" and not retained_steer:
                 return await super().handle_message(event)
             return
         if event.source.user_id != run["event"].source.user_id or not await self._direct_member(event):
             return
         if self._direct_runs.get(event.source.chat_id) is not run or run["task"].done():
-            if action == "steer":
+            if action == "steer" and not retained_steer:
                 return await super().handle_message(event)
             return
         runner = getattr(self._message_handler, "__self__", None)
@@ -674,6 +688,9 @@ class MatrixAdapter(_NativeMatrixAdapter):
                     if agent.steer(text, ticket=key):
                         return
                     turn.supplements.pop(key, None)
+
+            if retained_steer:
+                return  # The durable input can be retried or queued after closure.
 
             # The native command owns unmanaged steering and the queued
             # follow-up when completion wins admission.

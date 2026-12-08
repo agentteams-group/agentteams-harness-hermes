@@ -166,7 +166,7 @@ class PendingInputs:
         source = entry["input"]
         if "org.agentteams.coordination" not in source["content"]:
             control = source["content"].get("com.agentteams.control")
-            if (not isinstance(control, dict) or control.get("action") != "stop"
+            if (not isinstance(control, dict) or control.get("action") not in {"stop", "steer"}
                     or control.get("agent_id") != self.adapter._user_id):
                 return
             room, sender = entry["room_id"], source["sender"]
@@ -180,7 +180,8 @@ class PendingInputs:
                 source=self.adapter.build_source(chat_id=room, chat_type="dm", user_id=sender),
                 message_id=entry["event_id"], raw_message=source["content"], allow_gateway_control=False)
             await self.adapter.handle_message(event)
-            self.running.add(key)
+            if control["action"] == "stop":
+                self.running.add(key)
             return
         try:
             packet = await asyncio.to_thread(notification, source["content"], entry["room_id"],

@@ -48,6 +48,7 @@ class NativeSync:
         self.initialized = False
         self.poll_immediately = False
         self.history_pending = False
+        self.group_control_recovery = False
         self.dispatch_event = self.client.dispatch_event
 
     def install(self):
@@ -57,6 +58,7 @@ class NativeSync:
             self.error = self.response = None
             try:
                 snapshot = await asyncio.to_thread(self.matrix.load)
+                self.group_control_recovery = snapshot.get("group_control_recovery") is True
                 self.consumer = self.matrix.consumer(snapshot, account=str(self.client.mxid),
                     device=str(self.client.device_id or ""), format="mautrix/sync-v3")
                 kwargs["since"] = self.consumer["token"] or None
