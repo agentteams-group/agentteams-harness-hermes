@@ -30,6 +30,44 @@ def test_fenced_input_does_not_block_the_next_message_in_the_room():
     inputs.resume.assert_awaited_once_with("next", claimed, None, [])
 
 
+@pytest.mark.parametrize("withdrawn", [None, True, False])
+def test_group_end_requeues_supplements_the_native_turn_did_not_consume(monkeypatch, withdrawn):
+    from group_matrix import GroupRun
+    from hermes_matrix.group_controls import run_group
+
+    async def check():
+        controls = [{"key": "B", "event_id": "$B", "action": "steer", "body": "follow up"}]
+        group = Mock()
+        polls = []
+
+        def poll():
+            polls.append(True)
+            return controls if len(polls) == 1 else []
+
+        group.poll.side_effect = poll
+        monkeypatch.setattr(GroupRun, "start", Mock(return_value=group))
+        agent = Mock()
+        agent.steer.return_value = True
+        agent.withdraw_steer.return_value = withdrawn
+        running = Mock()
+        running.get.return_value = agent if withdrawn is not None else None
+        runner = SimpleNamespace(_running_agents=running)
+        adapter = SimpleNamespace(_message_handler=SimpleNamespace(__self__=runner))
+        turn = SimpleNamespace(progress=SimpleNamespace(run_id="A"), supplements={})
+        event = SimpleNamespace(source=SimpleNamespace(chat_id="!room:test", user_id="@human:test"),
+                                _agentteams_task_turn=turn)
+
+        async def native(_event, _session):
+            while not running.get.called:
+                await asyncio.sleep(0)
+            return "original result"
+
+        assert await asyncio.wait_for(run_group(adapter, event, "session", native), 3) == "original result"
+        group.settle.assert_called_once_with(controls[0], "rejected", "run_ended" if withdrawn is False else "run_ending")
+
+    asyncio.run(check())
+
+
 @pytest.mark.parametrize("action", ["stop", "steer"])
 def test_retained_direct_control_only_reaches_its_original_run(monkeypatch, action):
     monkeypatch.setitem(sys.modules, "gateway.platforms.event", SimpleNamespace(MessageEvent=SimpleNamespace))
