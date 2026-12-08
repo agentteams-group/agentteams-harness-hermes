@@ -4,6 +4,7 @@ from collections import deque
 from copy import copy
 
 from mautrix.types import BaseMessageEventContentFuncs, EventType, PaginationDirection, RoomID
+from runtime_control import GROUP_CONTROL_EVENT
 from task_recovery import RecoveryConflict
 from worker_matrix_history import backfill_round
 from worker_matrix_state import matrix_event_key
@@ -31,6 +32,11 @@ async def recover_history(sync):
             if str(native.room_id) != room:
                 raise RecoveryConflict("Matrix history response changed rooms")
             event_id = str(native.event_id)
+            if str(native.type) == GROUP_CONTROL_EVENT:
+                item = await sync.prepare_group(room, native.serialize())
+                if item:
+                    inputs.append(item)
+                continue
             saved = await asyncio.to_thread(sync.matrix.input, matrix_event_key(room, event_id))
             if saved:
                 if saved["room_id"] != room or saved["event_id"] != event_id:

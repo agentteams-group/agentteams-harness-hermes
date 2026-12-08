@@ -165,6 +165,23 @@ class PendingInputs:
         from task_coordination import IgnoredNotification, notification
         source = entry["input"]
         if "org.agentteams.coordination" not in source["content"]:
+            control = source["content"].get("com.agentteams.control")
+            if (not isinstance(control, dict) or control.get("action") not in {"stop", "steer"}
+                    or control.get("agent_id") != self.adapter._user_id):
+                return
+            room, sender = entry["room_id"], source["sender"]
+            run = self.adapter._direct_runs.get(room)
+            if (not run or run["task"].done() or run["event"].message_id != control.get("run_id")
+                    or run["event"].source.user_id != sender
+                    or not await self.permitted(room, sender)):
+                return
+            from gateway.platforms.event import MessageEvent
+            event = MessageEvent(text=source["content"].get("body", ""),
+                source=self.adapter.build_source(chat_id=room, chat_type="dm", user_id=sender),
+                message_id=entry["event_id"], raw_message=source["content"], allow_gateway_control=False)
+            await self.adapter.handle_message(event)
+            if control["action"] == "stop":
+                self.running.add(key)
             return
         try:
             packet = await asyncio.to_thread(notification, source["content"], entry["room_id"],
@@ -218,8 +235,15 @@ class PendingInputs:
     async def resume(self, key, claimed, native_event, history):
         from gateway.platforms.event import MessageEvent
         entry = claimed["input"]
+        if entry.get("promoted_for"):
+            from worker_matrix_state import dispatch_input
+            entry = dispatch_input(entry)
         room, event_id = entry["room_id"], entry["event_id"]
         sender, content = entry["input"]["sender"], entry["input"]["content"]
+        if entry.get("promoted_for") and self.adapter._session_receipts:
+            # The Matrix event is still a group control on the wire. Seed the
+            # receipt scanner so it can verify this ordinary native input.
+            self.adapter._session_receipts.enqueue(room, event_id, "received")
         runner = getattr(self.adapter._message_handler, "__self__", None)
         if runner is None or getattr(runner, "session_store", None) is None:
             raise RecoveryConflict("Native Hermes session store is unavailable")
@@ -239,7 +263,7 @@ class PendingInputs:
         elif claimed["execution"].get("checkpoint"):
             native_event.text = claimed["resume_text"] + "\n" + native_event.text
         from hermes_matrix.task_inputs import steer
-        if await steer(self.adapter, entry) is not None:
+        if not entry.get("promoted_for") and await steer(self.adapter, entry) is not None:
             return
         session_key = runner._session_key_for_source(native_event.source)
         if runner._is_session_running(session_key) or session_key in self.adapter._active_sessions:

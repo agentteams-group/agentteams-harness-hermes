@@ -81,18 +81,18 @@ def install_native_input_guard():
 
     from run_agent import AIAgent
     persist = AIAgent._persist_session
-    if getattr(persist, "_agentteams_group_receipt", False):
+    if getattr(persist, "_agentteams_supplement_receipt", False):
         return
 
     @wraps(persist)
-    def persist_with_group_receipt(agent, messages, conversation_history=None):
+    def persist_with_supplement_receipt(agent, messages, conversation_history=None):
         result = persist(agent, messages, conversation_history)
         from hermes_matrix.public_tasks import current_turn
         public = current_turn.get()
         if public and public.supplements:
-            from hermes_matrix.task_inputs import confirm_group_inputs
-            confirm_group_inputs(public, agent, messages)
+            from hermes_matrix.task_inputs import confirm_persisted_inputs
+            confirm_persisted_inputs(public, agent)
         return result
 
-    persist_with_group_receipt._agentteams_group_receipt = True
-    AIAgent._persist_session = persist_with_group_receipt
+    persist_with_supplement_receipt._agentteams_supplement_receipt = True
+    AIAgent._persist_session = persist_with_supplement_receipt

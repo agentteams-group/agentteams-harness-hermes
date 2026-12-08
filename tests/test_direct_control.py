@@ -225,7 +225,10 @@ def test_supplements_use_native_steer_without_stopping_the_active_task(monkeypat
                 assert supplement.text == f"additional {index}"
                 assert forwarded[-1].message_id == supplement.message_id
                 assert forwarded[-1].source is supplement.source
-            assert agent._drain_pending_steer() == "additional 0\nadditional 1"
+            accepted = agent._drain_pending_steer()
+            assert accepted.count("one final response") == 2
+            assert accepted.index("$supplement-0") < accepted.index("$supplement-1")
+            assert "additional 0" in accepted and "additional 1" in accepted
             assert not task.done() and not task.cancelling()
             assert not run.get("stopped")
             adapter._client.send_message_event.assert_not_awaited()
