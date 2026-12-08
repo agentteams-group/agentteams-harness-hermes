@@ -60,7 +60,12 @@ class MatrixFixture:
             if key not in self.snapshot["state"]["pending"]:
                 self.snapshot["state"]["pending"].append(key)
         self.snapshot["state"]["consumers"]["native"] = consumer
-        self.snapshot["state"]["rooms"].update(rooms or {})
+        for room_id, room in (rooms or {}).items():
+            previous = self.snapshot["state"]["rooms"].get(room_id, {})
+            room.setdefault("backfill", {})
+            for gap in room.get("gaps", []):
+                room["backfill"].setdefault(gap, previous.get("backfill", {}).get(gap, {"from_token": gap}))
+            self.snapshot["state"]["rooms"][room_id] = room
         self.last_inputs = inputs
         return self.start()
 
@@ -142,6 +147,15 @@ class NativeSyncTests(unittest.IsolatedAsyncioTestCase):
         assert self.admitted == ["$task-wake"]
         assert self.matrix.snapshot["state"]["rooms"]["!room:test"]["gaps"] == ["history"]
         assert len(self.matrix.snapshot["state"]["pending"]) == 2
+
+    async def test_completed_boundary_does_not_hold_fresh_matrix_input(self):
+        self.matrix.snapshot["state"]["rooms"]["!room:test"] = {
+            "gaps": ["history"], "backfill": {"history": {"from_token": "history", "boundary": True}},
+        }
+        await self.absorb(response(event("$fresh")))
+        assert self.admitted == ["$fresh"]
+        assert not self.shared.history_pending
+        assert await self.client.sync_store.get_next_batch() == "next"
 
     async def test_task_room_supplement_does_not_wait_for_chat_history(self):
         self.room_authority.return_value = {"taskId": "main"}

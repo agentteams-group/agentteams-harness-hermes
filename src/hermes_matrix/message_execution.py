@@ -12,6 +12,7 @@ import time
 from task_coordination import requires_room_history
 from task_recovery import RecoveryConflict
 from worker_sessions import WorkerSessions
+from worker_matrix_history import history_blocking
 from worker_matrix_state import matrix_event_key
 from hermes_matrix.session_cache import session_fingerprint
 
@@ -106,25 +107,29 @@ class PendingInputs:
             busy = set()
             history = {}
             for key in snapshot["state"]["pending"]:
-                entry = await asyncio.to_thread(self.matrix.input, key)
-                if entry is None:
-                    raise RecoveryConflict("Pending Matrix input disappeared")
+                try:
+                    entry = await asyncio.to_thread(self.matrix.input, key)
+                    if entry is None:
+                        raise RecoveryConflict("Pending Matrix input disappeared")
+                except Exception as exc:
+                    logger.warning("Matrix input %s remains pending (%s)", key, type(exc).__name__)
+                    continue
                 room = entry["room_id"]
                 if entry["intent"] == "context":
                     history.setdefault(room, []).append(entry)
                     continue
                 if entry["intent"] == "control":
-                    if (key not in self.running and not entry.get("native_commit")
-                            and (not snapshot["state"].get("rooms", {}).get(room, {}).get("gaps")
-                                 or not await asyncio.to_thread(requires_room_history, entry, str(self.adapter._user_id)))):
-                        try:
+                    try:
+                        if (key not in self.running and not entry.get("native_commit")
+                                and (not history_blocking(snapshot, room, entry)
+                                     or not await asyncio.to_thread(requires_room_history, entry, str(self.adapter._user_id)))):
                             if joined is None:
                                 joined = set(await self.adapter._client.get_joined_rooms())
                             if room not in joined:
                                 continue
                             await self.resume_control(key, entry)
-                        except Exception as exc:
-                            logger.warning("Matrix control %s remains pending (%s)", key, type(exc).__name__)
+                    except Exception as exc:
+                        logger.warning("Matrix control %s remains pending (%s)", key, type(exc).__name__)
                     continue
                 if entry["intent"] not in {"message", "task_notification"}:
                     continue
@@ -135,7 +140,7 @@ class PendingInputs:
                         continue
                     if entry["intent"] == "task_notification":
                         if (not entry.get("native_commit")
-                                and (not snapshot["state"].get("rooms", {}).get(room, {}).get("gaps")
+                                and (not history_blocking(snapshot, room, entry)
                                      or not await asyncio.to_thread(requires_room_history, entry, str(self.adapter._user_id)))
                                 and await self.adapter._is_allowed_matrix_room_event(room)):
                             await self.resume_assignment(entry)

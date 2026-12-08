@@ -15,13 +15,13 @@ from hermes_matrix.sync_state import Admission, _admission
 async def recover_history(sync):
     joined = None
 
-    async def fetch(room, token):
+    async def fetch(room, token, limit):
         nonlocal joined
         if joined is None:
             joined = set(await sync.client.get_joined_rooms())
         if room not in joined or not await sync.adapter._is_allowed_matrix_room_event(room):
             raise RecoveryConflict("History room is outside current membership or policy")
-        page = await sync.client.get_messages(RoomID(room), PaginationDirection.BACKWARD, from_token=token)
+        page = await sync.client.get_messages(RoomID(room), PaginationDirection.BACKWARD, from_token=token, limit=limit)
         if page.start != token:
             raise RecoveryConflict("Matrix history response has a different starting token")
         return page.events, page.end

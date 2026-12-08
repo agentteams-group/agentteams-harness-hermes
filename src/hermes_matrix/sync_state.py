@@ -2,12 +2,14 @@
 import asyncio
 from contextvars import ContextVar
 import os
+import logging
 from pathlib import Path
 
 from mautrix.client.syncer import SyncStream
 from mautrix.types import EventType
 from task_coordination import requires_room_history
 from task_recovery import RecoveryConflict
+from worker_matrix_history import history_blocking
 from worker_matrix_state import WorkerMatrix, matrix_event_key
 from runtime_control import GROUP_CONTROL_EVENT
 
@@ -15,6 +17,7 @@ from runtime_control import GROUP_CONTROL_EVENT
 _decoding = ContextVar("hermes_sync_decoding", default=None)
 _admission = ContextVar("hermes_sync_admission", default=None)
 _TIMELINE = SyncStream.JOINED_ROOM | SyncStream.TIMELINE
+logger = logging.getLogger(__name__)
 
 
 class Admission:
@@ -172,22 +175,30 @@ class NativeSync:
                 if room and runtime["member"].get("role") == "team_leader":
                     self.prompt_inputs.observe(self.consumer["token"], data, room)
             for event_id, room, admission, dispatched in held:
-                if (saved["state"]["rooms"].get(room, {}).get("gaps") and admission.item
-                        and await asyncio.to_thread(requires_room_history, admission.item, str(self.adapter._user_id))):
-                    # The immutable input remains pending for recovery after pagination.
+                try:
+                    if (admission.item and history_blocking(saved, room, admission.item)
+                            and await asyncio.to_thread(requires_room_history, admission.item, str(self.adapter._user_id))):
+                        # The immutable input remains pending for recovery after pagination.
+                        dispatched.cancel()
+                        await asyncio.gather(dispatched, return_exceptions=True)
+                        forget_failed_input(self.adapter, event_id)
+                    else:
+                        admission.release.set()
+                        await dispatched
+                        if admission.error:
+                            raise admission.error
+                except Exception as error:
+                    # The batch has committed. Leave only this event pending
+                    # and let other rooms release their already-durable work.
                     dispatched.cancel()
                     await asyncio.gather(dispatched, return_exceptions=True)
                     forget_failed_input(self.adapter, event_id)
-                else:
-                    admission.release.set()
-                    await dispatched
-                    if admission.error:
-                        raise admission.error
+                    logger.warning("Committed Matrix work pending in %s: %s", room, type(error).__name__)
             for event, source in deferred:
                 await asyncio.gather(*self.dispatch_event(event, source))
             await self.client.sync_store.put_next_batch(data["next_batch"])
             self.initialized = True
-            self.history_pending = any(room.get("gaps") for room in saved["state"]["rooms"].values())
+            self.history_pending = any(history_blocking(saved, room) for room in saved["state"]["rooms"])
             return data["next_batch"]
         except BaseException as error:
             self.error = error
