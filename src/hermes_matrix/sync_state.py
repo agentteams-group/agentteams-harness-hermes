@@ -45,6 +45,26 @@ def forget_failed_input(adapter, event_id):
         adapter._processed_events.remove(event_id)
 
 
+def replay_input(prior, room, event):
+    """Resubmit native source bytes; Controller checks the retained digest."""
+    event_id = str(event.event_id)
+    if prior["room_id"] != room or prior["event_id"] != event_id:
+        raise RecoveryConflict("Retained Matrix input does not match its source")
+    item = {k: prior[k] for k in ("room_id", "event_id", "input", "intent", "work") if k in prior}
+    if prior["input"].get("content") is not None:
+        return item
+    # A completed input can be compacted while keeping execution metadata
+    # and the room anchor. The compact record is not an ingest payload.
+    if not prior.get("retired_content_sha256") or event.type != EventType.ROOM_MESSAGE:
+        raise RecoveryConflict("Retained Matrix source cannot be replayed safely")
+    content = event.content.serialize() if hasattr(event.content, "serialize") else None
+    if not isinstance(content, dict):
+        raise RecoveryConflict("Decoded Matrix source is unavailable for replay")
+    item["input"] = {"sender": str(event.sender), "type": str(event.type),
+                     "origin_server_ts": int(event.timestamp or 0), "content": content}
+    return item
+
+
 class NativeSync:
     def __init__(self, adapter, client):
         self.adapter, self.client = adapter, client
@@ -140,10 +160,10 @@ class NativeSync:
                         continue
                     key = matrix_event_key(room, str(event.event_id))
                     prior = await asyncio.to_thread(self.matrix.input, key)
-                    if prior and (key in snapshot["state"]["pending"] or prior.get("execution") or prior.get("native_commit")):
+                    if prior and (key in snapshot["state"]["pending"] or prior.get("execution") or prior.get("native_commit") or prior.get("retired_content_sha256")):
                         # Already indexed work is recovered from shared state. A
                         # put-before-CAS orphan alone is not evidence of admission.
-                        inputs.append({k: prior[k] for k in ("room_id", "event_id", "input", "intent", "work") if k in prior})
+                        inputs.append(replay_input(prior, room, event))
                         continue
                     admission = Admission()
                     scope = _admission.set(admission)

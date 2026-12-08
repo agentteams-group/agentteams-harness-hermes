@@ -133,6 +133,30 @@ class NativeSyncTests(unittest.IsolatedAsyncioTestCase):
         polled = await self.client.sync(since="stale-native-cache", timeout=30000)
         return await self.adapter._absorb_sync(self.client, polled)
 
+    async def test_startup_replays_compacted_input_without_dispatching_it_again(self):
+        old = event("$retired")
+        key = matrix_event_key("!room:test", old["event_id"])
+        self.matrix.inputs[key] = {
+            "room_id": "!room:test", "event_id": "$retired",
+            "input": {"sender": old["sender"], "type": old["type"],
+                      "origin_server_ts": old["origin_server_ts"], "content": None},
+            "intent": "message", "work": {"kind": "message"},
+            "execution": {"state": "completed"}, "retired_content_sha256": "fixture-digest",
+        }
+        ingest = self.matrix.ingest
+        def checked_ingest(snapshot, consumer, inputs, rooms=None):
+            retained, fresh = inputs
+            assert retained["input"]["content"]["body"] == old["content"]["body"]
+            assert retained["input"]["origin_server_ts"] == old["origin_server_ts"]
+            assert retained["work"] == {"kind": "message"}
+            assert "execution" not in retained and "retired_content_sha256" not in retained
+            assert fresh["event_id"] == "$fresh"
+            return ingest(snapshot, consumer, inputs, rooms)
+        self.matrix.ingest = checked_ingest
+        await self.absorb(response(old, event("$fresh"), next_batch="restored"))
+        assert self.admitted == ["$fresh"]
+        assert await self.client.sync_store.get_next_batch() == "restored"
+
     async def test_verified_task_control_runs_while_ordinary_chat_waits_for_history(self):
         raw = event("$task-wake")
         raw["type"] = "org.agentteams.coordination"
