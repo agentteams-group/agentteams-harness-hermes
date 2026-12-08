@@ -39,7 +39,7 @@ class HistoryTests(unittest.IsolatedAsyncioTestCase):
         self.adapter._processed_events_set.add("$latest")
         assert await recover_history(self.shared) == {}
         params = self.client.api.request.await_args.kwargs["query_params"]
-        assert params["dir"] == "b" and params["from"] == "history" and params["limit"] == 50
+        assert params["dir"] == "b" and params["from"] == "history" and int(params["limit"]) == 50
         page = self.matrix.backfill.call_args.args[1]
         assert [i["event_id"] for i in page["inputs"]] == ["$latest", "$context", "$anchor"]
         assert [i["intent"] for i in page["inputs"]] == ["message", "context", "message"]
