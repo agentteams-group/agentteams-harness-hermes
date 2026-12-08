@@ -239,6 +239,10 @@ class PendingInputs:
             entry = dispatch_input(entry)
         room, event_id = entry["room_id"], entry["event_id"]
         sender, content = entry["input"]["sender"], entry["input"]["content"]
+        if entry.get("promoted_for") and self.adapter._session_receipts:
+            # The Matrix event is still a group control on the wire. Seed the
+            # receipt scanner so it can verify this ordinary native input.
+            self.adapter._session_receipts.enqueue(room, event_id, "received")
         runner = getattr(self.adapter._message_handler, "__self__", None)
         if runner is None or getattr(runner, "session_store", None) is None:
             raise RecoveryConflict("Native Hermes session store is unavailable")
