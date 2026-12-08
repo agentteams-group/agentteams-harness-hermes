@@ -13,6 +13,7 @@ from worker_matrix_history import history_blocking
 from worker_matrix_raw import intake_quarantine_entry
 from worker_matrix_state import WorkerMatrix, matrix_event_key
 from runtime_control import GROUP_CONTROL_EVENT
+from hermes_matrix.message_execution import native_gateway_restoring
 
 
 _decoding = ContextVar("hermes_sync_decoding", default=None)
@@ -228,9 +229,12 @@ class NativeSync:
                     self.prompt_inputs.observe(self.consumer["token"], clean, room)
             for event_id, room, admission, dispatched in held:
                 try:
-                    if (admission.item and history_blocking(saved, room, admission.item)
-                            and await asyncio.to_thread(requires_room_history, admission.item, str(self.adapter._user_id))):
-                        # The immutable input remains pending for recovery after pagination.
+                    if admission.item and (
+                        native_gateway_restoring(self.adapter)
+                        or (history_blocking(saved, room, admission.item)
+                            and await asyncio.to_thread(requires_room_history, admission.item, str(self.adapter._user_id)))
+                    ):
+                        # Recover the durable input when the startup gate or history gap clears.
                         dispatched.cancel()
                         await asyncio.gather(dispatched, return_exceptions=True)
                         forget_failed_input(self.adapter, event_id)

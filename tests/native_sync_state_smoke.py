@@ -22,11 +22,7 @@ from task_recovery import RecoveryConflict, RecoveryUnavailable
 from worker_matrix_state import WorkerMatrix, matrix_event_key
 
 
-class MatrixFixture:
-    consumer = WorkerMatrix.consumer
-    sync = WorkerMatrix.sync
-    recover_group_controls = WorkerMatrix.recover_group_controls
-
+class MatrixFixture(WorkerMatrix):
     def __init__(self):
         self.runtime = "hermes"
         self.recovery = SimpleNamespace(process="actual-start")
@@ -181,6 +177,20 @@ class NativeSyncTests(unittest.IsolatedAsyncioTestCase):
         assert self.admitted == ["$fresh"]
         assert not self.shared.history_pending
         assert await self.client.sync_store.get_next_batch() == "next"
+
+    async def test_startup_restore_commits_the_batch_before_deferring_native_dispatch(self):
+        runner = SimpleNamespace(_startup_restore_in_progress=True)
+        self.adapter._message_handler = SimpleNamespace(__self__=runner)
+        await self.absorb(response(event("$during-startup"), next_batch="startup"))
+
+        key = matrix_event_key("!room:test", "$during-startup")
+        assert key in self.matrix.snapshot["state"]["pending"]
+        assert not self.admitted
+        assert await self.client.sync_store.get_next_batch() == "startup"
+
+        runner._startup_restore_in_progress = False
+        await self.absorb(response(event("$after-startup"), next_batch="ready"))
+        assert self.admitted == ["$after-startup"]
 
     async def test_task_room_supplement_does_not_wait_for_chat_history(self):
         self.room_authority.return_value = {"taskId": "main"}

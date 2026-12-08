@@ -21,6 +21,12 @@ logger = logging.getLogger(__name__)
 ordinary_turn = ContextVar("hermes_ordinary_turn", default=None)
 
 
+def native_gateway_restoring(adapter):
+    """Keep durable work pending while Hermes queues inbound messages during startup."""
+    runner = getattr(getattr(adapter, "_message_handler", None), "__self__", None)
+    return bool(getattr(runner, "_startup_restore_in_progress", False))
+
+
 def execute_tools(matrix, identity, native, agent, assistant, messages, effective_task_id, api_call_count):
     # Only the resolver installed by our current native frame delegates to the
     # canonical authority. A similarly named external MCP tool does not.
@@ -96,7 +102,7 @@ class PendingInputs:
                 and adapter._is_sender_authorized(sender, chat_type="dm" if is_dm else "group", chat_id=room, thread_id=thread) is True)
 
     async def drain(self):
-        if self.lock.locked():
+        if self.lock.locked() or native_gateway_restoring(self.adapter):
             return
         async with self.lock:
             snapshot = await asyncio.to_thread(self.matrix.load)
