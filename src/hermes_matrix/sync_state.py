@@ -10,6 +10,7 @@ from mautrix.types import EventType
 from task_coordination import requires_room_history
 from task_recovery import RecoveryConflict
 from worker_matrix_history import history_blocking
+from worker_matrix_raw import intake_quarantine_entry
 from worker_matrix_state import WorkerMatrix, matrix_event_key
 from runtime_control import GROUP_CONTROL_EVENT
 
@@ -74,6 +75,7 @@ class NativeSync:
         self.poll_immediately = False
         self.history_pending = False
         self.group_control_recovery = False
+        self.intake_quarantine = False
         self.dispatch_event = self.client.dispatch_event
         self.prompt_inputs = None
         from hermes_matrix.prompt_origin import SIGNER_ENV
@@ -89,6 +91,7 @@ class NativeSync:
             try:
                 snapshot = await asyncio.to_thread(self.matrix.load)
                 self.group_control_recovery = snapshot.get("group_control_recovery") is True
+                self.intake_quarantine = snapshot.get("intake_quarantine") == 1
                 self.consumer = self.matrix.consumer(snapshot, account=str(self.client.mxid),
                     device=str(self.client.device_id or ""), format="mautrix/sync-v3")
                 kwargs["since"] = self.consumer["token"] or None
@@ -119,7 +122,33 @@ class NativeSync:
     async def absorb(self, data, dispatch):
         if data is not self.response or self.consumer is None:
             raise RecoveryConflict("Sync response has no matching shared cursor")
+        quarantine = {}
         rooms = data.get("rooms", {}).get("join", {})
+        clean = data
+        if (self.intake_quarantine and getattr(self.adapter, "_e2ee_mode", None) == "off"
+                and getattr(self.client, "crypto", None) is None):
+            permitted_rooms = {}
+            for room, entry in rooms.items():
+                timeline = entry.get("timeline")
+                if timeline is None:
+                    permitted_rooms[room] = entry
+                    continue
+                permitted = []
+                for raw in timeline.get("events", []):
+                    if raw.get("type") != "m.room.encrypted":
+                        permitted.append(raw)
+                        continue
+                    if raw.get("room_id", room) != room:
+                        raise RecoveryConflict("Matrix returned an event for a different room")
+                    marker = intake_quarantine_entry(room, raw, "unsupported_encrypted_event")
+                    key = (room, marker["event_id"])
+                    if key in quarantine and quarantine[key] != marker:
+                        raise RecoveryConflict("Conflicting unsupported Matrix evidence")
+                    quarantine[key] = marker
+                permitted_rooms[room] = {**entry, "timeline": {**timeline, "events": permitted}}
+            if quarantine:
+                rooms = permitted_rooms
+                clean = {**data, "rooms": {**data["rooms"], "join": rooms}}
         futures = {(room, raw["event_id"]): asyncio.get_running_loop().create_future()
             for room, entry in rooms.items() for raw in entry.get("timeline", {}).get("events", [])
             if raw.get("type") in {"m.room.message", "m.room.encrypted", "m.reaction", "org.agentteams.coordination"}}
@@ -130,7 +159,7 @@ class NativeSync:
             # Withhold its early put_next_batch and capture decoded timeline work.
             decoding = _decoding.set(futures)
             try:
-                await dispatch({key: value for key, value in data.items() if key != "next_batch"})
+                await dispatch({key: value for key, value in clean.items() if key != "next_batch"})
                 if futures:
                     await asyncio.wait_for(asyncio.gather(*futures.values()), timeout=30)
             finally:
@@ -186,14 +215,17 @@ class NativeSync:
                         _admission.reset(scope)
                 timelines.append({"room_id": room, "inputs": inputs, "limited": bool(timeline.get("limited")),
                     "prev_batch": timeline.get("prev_batch")})
-            saved = await asyncio.to_thread(self.matrix.sync, snapshot, self.consumer, data.get("next_batch"), timelines)
+            saved = await asyncio.to_thread(self.matrix.sync, snapshot, self.consumer, data.get("next_batch"), timelines,
+                                            **({"quarantine": list(quarantine.values())} if quarantine else {}))
             committed = True
+            for room, _ in quarantine:
+                logger.warning("Matrix input quarantined in %s: unsupported_encrypted_event", room)
             if self.prompt_inputs:
                 import yaml
                 runtime = yaml.safe_load(Path(os.environ["TEAMHARNESS_RUNTIME_CONFIG"]).read_text())
                 room = (runtime.get("team") or {}).get("teamRoomId")
                 if room and runtime["member"].get("role") == "team_leader":
-                    self.prompt_inputs.observe(self.consumer["token"], data, room)
+                    self.prompt_inputs.observe(self.consumer["token"], clean, room)
             for event_id, room, admission, dispatched in held:
                 try:
                     if (admission.item and history_blocking(saved, room, admission.item)
