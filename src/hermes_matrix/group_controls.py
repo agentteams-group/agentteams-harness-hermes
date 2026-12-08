@@ -93,11 +93,12 @@ async def run_group(adapter, event, session_key, run_native):
             await flush_receipts()
             for key, item in list(turn.supplements.items()):
                 if item.get("group_receipts") is receipts:
-                    item["agent"].withdraw_steer(key)
+                    withdrawn = item["agent"].withdraw_steer(key)
                     turn.supplements.pop(key, None)
-                    await asyncio.to_thread(group.settle, item["control"], "rejected", "run_ended")
+                    reason = "run_ending" if withdrawn else "run_ended"
+                    await asyncio.to_thread(group.settle, item["control"], "rejected", reason)
             for control in pending:
-                await asyncio.to_thread(group.settle, control, "rejected", "run_ended")
+                await asyncio.to_thread(group.settle, control, "rejected", "run_ending")
             if stop:
                 if task:
                     if not await asyncio.to_thread(report_task_stop, task):
