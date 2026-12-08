@@ -112,6 +112,7 @@ class TaskTurn:
         self.phase_complete = False
         self.display_text = "NO_REPLY"
         self.model_input_ids = []
+        self.workspace_prompt = None
 
     def task_journal(self, action, **fields):
         identity = getattr(self.event, "_agentteams_recovery", None)
@@ -298,12 +299,25 @@ def task_turn(event, prepared=None, progress=None):
 def install():
     """Use pinned native call sites; persistence failures must not fail open."""
     from agent import turn_context, conversation_loop
+    from agent import prompt_builder
     from agent.turn_facade import TurnFacadeMixin
     from run_agent import AIAgent
     import model_tools
     original = turn_context._collect_pre_llm_call_context
     if getattr(original, "_agentteams_public_tasks", False):
         return
+
+    agents_md = prompt_builder._agents_md_candidates
+
+    @wraps(agents_md)
+    def context_files(*args, **kwargs):
+        from agentteams_workspace_prompt import workspace_prompt_enabled, workspace_prompt_record
+
+        home = os.environ.get("AGENTTEAMS_WORKER_HOME")
+        canonical = Path(home).resolve() / "AGENTS.md" if home and workspace_prompt_enabled(workspace_prompt_record()) else None
+        return [entry for entry in agents_md(*args, **kwargs) if canonical is None or entry[1].resolve() != canonical]
+
+    prompt_builder._agents_md_candidates = context_files
 
     from hermes_matrix.mcp_policy import install as install_mcp_policy
     install_mcp_policy()
@@ -320,6 +334,11 @@ def install():
     @wraps(native_conversation)
     def task_conversation(agent, *args, **kwargs):
         try:
+            turn = current_turn.get()
+            if turn:
+                from agentteams_workspace_prompt import workspace_prompt_for_turn, workspace_prompt_record
+
+                turn.workspace_prompt = workspace_prompt_for_turn(workspace_prompt_record())
             return native_conversation(agent, *args, **kwargs)
         except BaseException:
             turn = current_turn.get()
@@ -350,6 +369,8 @@ def install():
         turn = current_turn.get()
         if turn:
             prompt = turn.prompt()
+            if turn.workspace_prompt:
+                prompt += "\n\n" + turn.workspace_prompt
             messages = [dict(message) for message in messages]
             system = next((message for message in messages if message.get("role") == "system"), None)
             if system is None:
@@ -451,6 +472,17 @@ def install():
     GatewayTurnMixin._run_agent_notify_long_running = task_heartbeat
     TurnFacadeMixin.run_conversation = task_conversation
     AIAgent._build_api_kwargs = wire
+    dump_api_request = AIAgent._dump_api_request_debug
+
+    @wraps(dump_api_request)
+    def dump_without_workspace_prompt(agent, *args, **kwargs):
+        turn = current_turn.get()
+        if not (turn and turn.workspace_prompt):
+            return dump_api_request(agent, *args, **kwargs)
+        # The pinned SDK includes the full wire request in its debug dump.
+        return None
+
+    AIAgent._dump_api_request_debug = dump_without_workspace_prompt
     AIAgent._interruptible_api_call = traced_provider(AIAgent._interruptible_api_call)
     AIAgent._interruptible_streaming_api_call = traced_provider(AIAgent._interruptible_streaming_api_call)
     model_tools.handle_function_call = tool

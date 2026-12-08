@@ -12,21 +12,28 @@ from hermes_worker import sync as sync_module
 from hermes_worker.sync import FileSync, push_local
 
 
-def test_workspace_mirror_never_writes_controller_owned_recovery_records(tmp_path, monkeypatch):
+@pytest.mark.parametrize("workspace_prompt", [False, True])
+def test_workspace_mirror_never_writes_controller_owned_recovery_records(tmp_path, monkeypatch, workspace_prompt):
     sync = FileSync(endpoint="http://minio:9000", access_key="test", secret_key="test",
                     bucket="test", worker_name="worker", local_dir=tmp_path)
     for rel in ["runtime/runtime.yaml", "runtime/state.json", "runtime/compat-config.json",
                 "runtime/matrix/state.json", "runtime/matrix/events/event.json", "runtime/sessions/hermes/work.json"]:
         path = tmp_path / rel
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text("old local projection")
+        path.write_text("desired: {state: Running}" if rel == "runtime/runtime.yaml" else "old local projection")
+    if workspace_prompt:
+        (tmp_path / "runtime/runtime.yaml").write_text("desired: {promptSource: workspace-v1}")
     (tmp_path / "SOUL.md").write_text("Your personality")
     monkeypatch.setattr(sync, "_ensure_alias", lambda: None)
     monkeypatch.setattr(sync, "_cat", lambda key: "")
     copies = []
     monkeypatch.setattr(sync_module, "_mc", lambda *args, **kwargs: copies.append(args))
-    assert push_local(sync) == ["SOUL.md"]
-    assert len(copies) == 1 and copies[0][-1].endswith("/agents/worker/SOUL.md")
+    if workspace_prompt:
+        assert push_local(sync) == []
+        assert not copies
+    else:
+        assert push_local(sync) == ["SOUL.md"]
+        assert len(copies) == 1 and copies[0][-1].endswith("/agents/worker/SOUL.md")
 
 
 def test_standard_worker_record_loads_without_compatibility_or_native_config(tmp_path, monkeypatch):

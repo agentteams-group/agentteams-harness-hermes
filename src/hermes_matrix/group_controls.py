@@ -68,6 +68,8 @@ async def run_group(adapter, event, session_key, run_native):
                         event._agentteams_operator_stop = True
                     stop = pending.pop(0)
                 else:
+                    from hermes_matrix.prompt_origin import revoke
+                    revoke()
                     key = control["key"]
                     text = supplement_text(control['event_id'], control['body'])
                     turn.supplements[key] = {"text": text, "agent": agent, "control": control,

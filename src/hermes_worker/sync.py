@@ -147,6 +147,7 @@ _STARTUP_SYNC_FILES = (
     "config/mcporter.json",
     "mcporter-servers.json",
 )
+_WORKSPACE_PROMPT_FILES = ("AGENTS.md", "SOUL.md", "IDENTITY.md")
 
 
 class FileSync:
@@ -257,10 +258,12 @@ class FileSync:
             logger.debug("mc ls error for %s: %s", prefix, exc)
             return []
 
-    def _pull_startup_files(self) -> list[str]:
+    def _pull_startup_files(self, workspace_prompt: bool = False) -> list[str]:
         """Pull known startup files when mc mirror cannot stat the prefix."""
         changed: list[str] = []
         for rel_path in _STARTUP_SYNC_FILES:
+            if workspace_prompt and rel_path in _WORKSPACE_PROMPT_FILES:
+                continue
             content = self._cat(f"{self._prefix}/{rel_path}")
             if content is None:
                 continue
@@ -278,11 +281,19 @@ class FileSync:
         push_local (Worker-managed only).
         """
         self._ensure_alias()
+        from agentteams_workspace_prompt import workspace_prompt_enabled, workspace_prompt_record
+
+        record = self._cat(f"{self._prefix}/runtime/runtime.yaml")
+        workspace_prompt = (workspace_prompt_enabled(yaml.safe_load(record or "{}") or {}) or
+                            workspace_prompt_enabled(workspace_prompt_record(self.local_dir / "runtime/runtime.yaml")))
+        excludes = ["--exclude", "credentials/**"]
+        if workspace_prompt:
+            for name in (*_WORKSPACE_PROMPT_FILES, ".hermes/AGENTS.md", ".hermes/SOUL.md"):
+                excludes.extend(("--exclude", name))
         remote = self._object_path(f"{self._prefix}/")
         local = str(self.local_dir) + "/"
         try:
-            _mc("mirror", remote, local, "--overwrite",
-                 "--exclude", "credentials/**", check=True)
+            _mc("mirror", remote, local, "--overwrite", *excludes, check=True)
             logger.info("mirror_all: full mirror completed from %s", remote)
         except subprocess.CalledProcessError as exc:
             logger.warning("mirror_all: mc mirror failed: %s", exc.stderr)
@@ -292,7 +303,7 @@ class FileSync:
             logger.info(
                 "mirror_all: primary mirror prefix missing; trying direct startup file pulls",
             )
-            startup_changed = self._pull_startup_files()
+            startup_changed = self._pull_startup_files(workspace_prompt)
             if startup_changed:
                 logger.info(
                     "mirror_all: restored startup files after missing prefix: %s",
@@ -669,6 +680,9 @@ def push_local(sync: FileSync, since: float = 0) -> list[str]:
     local_dir = sync.local_dir
     if not local_dir.exists():
         return pushed
+    from agentteams_workspace_prompt import workspace_prompt_enabled, workspace_prompt_record
+
+    workspace_prompt = workspace_prompt_enabled(workspace_prompt_record(local_dir / "runtime/runtime.yaml"))
 
     # ── Inner → Outer sync ──────────────────────────────────────────────
     # The Hermes Agent reads/writes SOUL.md and AGENTS.md from HERMES_HOME
@@ -677,7 +691,7 @@ def push_local(sync: FileSync, since: float = 0) -> list[str]:
     # propagate back so the normal push cycle uploads them to MinIO.
     _INNER_OUTER_FILES = ("AGENTS.md", "SOUL.md")
     hermes_home = local_dir / ".hermes"
-    for name in _INNER_OUTER_FILES:
+    for name in () if workspace_prompt else _INNER_OUTER_FILES:
         inner = hermes_home / name
         outer = local_dir / name
         if not inner.exists():
@@ -707,6 +721,8 @@ def push_local(sync: FileSync, since: float = 0) -> list[str]:
         if not path.is_file():
             continue
         rel = path.relative_to(local_dir)
+        if workspace_prompt and rel.as_posix() in (*_WORKSPACE_PROMPT_FILES, ".hermes/AGENTS.md", ".hermes/SOUL.md"):
+            continue
         matrix_crypto = rel in _MATRIX_CRYPTO_DATABASES
         sqlite_state = matrix_crypto or rel == Path(".hermes/state.db")
         try:

@@ -113,6 +113,81 @@ class NativePublicTaskSmoke(TestCase):
         self.assertTrue(any(row.get("role") == "tool" and "saved-submission" in str(row.get("content"))
                             for row in self.db.get_messages(agent.session_id)))
 
+    def test_workspace_prompt_refreshes_without_persisting_native_context(self):
+        requests = []
+        owner = self
+
+        class Endpoint(BaseHTTPRequestHandler):
+            content = ""
+
+            def log_message(self, *_):
+                pass
+
+            def reply(self, value):
+                payload = json.dumps(value).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
+
+            def do_GET(self):
+                if self.path in {"/v1/models", "/models"}:
+                    self.reply({"object": "list", "data": [{"id": "public-task-fixture", "context_length": 128000}]})
+                    return
+                if self.path != "/api/v1/workers/fixture/prompt":
+                    self.send_error(404)
+                    return
+                owner.assertEqual(self.path, "/api/v1/workers/fixture/prompt")
+                owner.assertEqual(self.headers["Authorization"], "Bearer fixture-controller-token")
+                self.reply({"content": type(self).content, "etag": '"fixture"'})
+
+            def do_POST(self):
+                request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                if any("Task input references" in str(row.get("content")) for row in request.get("messages", [])):
+                    requests.append(request)
+                if request.get("stream"):
+                    chunks = [{"id": "fixture", "object": "chat.completion.chunk", "created": 1,
+                        "model": "public-task-fixture", "choices": [{"index": 0,
+                            "delta": {"role": "assistant", "content": "done"}, "finish_reason": None}]},
+                        {"id": "fixture", "object": "chat.completion.chunk", "created": 1,
+                         "model": "public-task-fixture", "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]}]
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/event-stream")
+                    self.end_headers()
+                    self.wfile.write(("".join("data: " + json.dumps(chunk) + "\n\n" for chunk in chunks) + "data: [DONE]\n\n").encode())
+                    return
+                self.reply({"id": "fixture", "object": "chat.completion", "created": 1, "model": "public-task-fixture",
+                    "choices": [{"index": 0, "message": {"role": "assistant", "content": "done"}, "finish_reason": "stop"}],
+                    "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2}})
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Endpoint)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        runtime = self.root / "runtime.yaml"
+        runtime.write_text("member: {name: fixture, role: worker}\n"
+                           "desired: {promptSource: workspace-v1, inlineConfig: {agents: stale-inline-fixture}}\n")
+        endpoint = f"http://127.0.0.1:{server.server_port}"
+        with patch.dict(os.environ, {"TEAMHARNESS_RUNTIME_CONFIG": str(runtime), "AGENTTEAMS_CONTROLLER_URL": endpoint,
+                                     "AGENTTEAMS_WORKER_CR_NAME": "fixture", "AGENTTEAMS_AUTH_TOKEN": "fixture-controller-token"}):
+            agent = self.agent(endpoint + "/v1")
+            session = agent.session_id
+            for index, revision in enumerate(("first-private-revision", "second-private-revision", "")):
+                Endpoint.content = revision
+                self.event.message_id = "$fixture-" + str(index)
+                with task_turn(self.event):
+                    result = agent.run_conversation("Reply normally.", persist_user_platform_id=self.event.message_id)
+                self.assertEqual(result["final_response"], "done")
+                request = json.dumps(requests[-1], ensure_ascii=False)
+                self.assertEqual(request.count("Own synthetic SDK fixture."), 1)
+                self.assertEqual(request.count("-private-revision"), int(bool(revision)))
+                if revision:
+                    self.assertIn(revision, request)
+                self.assertNotIn("stale-inline-fixture", request)
+                self.assertNotIn("-private-revision", str(self.db.get_messages(session)))
+                self.assertEqual(agent.session_id, session)
+
     def test_native_progress_publisher_keeps_exact_parallel_results(self):
         from test_matrix_progress import test_parallel_same_name_calls_keep_exact_ids_results_and_one_run
         test_parallel_same_name_calls_keep_exact_ids_results_and_one_run()

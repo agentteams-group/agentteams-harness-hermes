@@ -228,6 +228,8 @@ RUN if [ -f /opt/venv/hermes/bin/hermes ]; then \
 
 # Entrypoint script
 COPY --chmod=755 scripts/hermes-worker-entrypoint.sh /opt/agentteams/scripts/hermes-worker-entrypoint.sh
+COPY scripts/patch-hermes-prompt-shell.py /opt/agentteams/scripts/
+RUN /opt/venv/hermes/bin/python /opt/agentteams/scripts/patch-hermes-prompt-shell.py
 COPY scripts/agent-tools-path.sh /etc/profile.d/agent-tools-path.sh
 
 # Shared environment bootstrap and credential management
