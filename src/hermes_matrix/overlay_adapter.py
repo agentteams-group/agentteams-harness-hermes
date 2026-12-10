@@ -291,6 +291,9 @@ class MatrixAdapter(_NativeMatrixAdapter):
         if ordinary:
             if ordinary.group_stopping:
                 return
+            if getattr(event, "_agentteams_leader_intake", False):
+                from leader_room_input import leader_result
+                text_content = leader_result(text_content)
             saved = await asyncio.to_thread(ordinary.matrix.message_save_reply, ordinary.identity, text_content)
             reply_id = await self._pending_matrix.deliver(saved)
             record_delivery(types.SimpleNamespace(success=True, message_id=reply_id))
@@ -326,7 +329,7 @@ class MatrixAdapter(_NativeMatrixAdapter):
         # The pinned SDK persists its final transcript before this send hook.
         await self._remember_task_session(recovery, identity, saved, session_key)
 
-    async def _accept_matrix_input(self, room, sender, event_id, content, intent, *, task_id=None):
+    async def _accept_matrix_input(self, room, sender, event_id, content, intent, *, task_id=None, leader_intake=False):
         from task_recovery import enabled
         if not enabled():
             return
@@ -343,10 +346,10 @@ class MatrixAdapter(_NativeMatrixAdapter):
             from hermes_matrix.sync_state import current_admission
             admission = current_admission()
             if admission is not None:
-                return await admission.retain(shared.matrix, room, event_id, decoded, intent, task_id)
+                return await admission.retain(shared.matrix, room, event_id, decoded, intent, task_id, leader_intake=leader_intake)
         async with self._task_recovery_lock:
             return await asyncio.to_thread(WorkerMatrix("hermes").accept,
-                room, event_id, decoded, intent, task_id=task_id)
+                room, event_id, decoded, intent, task_id=task_id, **({"leader_intake": True} if leader_intake else {}))
 
     async def _on_room_message(self, event):
         if (os.getenv("AGENTTEAMS_AGENT_ROLE") == "manager" and self._session_receipts
@@ -498,7 +501,8 @@ class MatrixAdapter(_NativeMatrixAdapter):
                 event._task_protocol_meta = {**(getattr(event, "_task_protocol_meta", {}) or {}),
                     "agent_matrix_user_id": str(self._user_id)}
                 from hermes_matrix.progress import MatrixProgress, current_progress
-                display = None if (public_event or {}).get('kind') == 'assistant_digest' else MatrixProgress(self._send_room_message, event)
+                quiet = getattr(event, "_agentteams_leader_intake", False) or (public_event or {}).get("kind") == "assistant_digest"
+                display = None if quiet else MatrixProgress(self._send_room_message, event)
                 display_token = current_progress.set(display)
                 failed = False
                 turn = None
@@ -539,6 +543,9 @@ class MatrixAdapter(_NativeMatrixAdapter):
         from hermes_matrix.message_execution import ordinary_turn
         scope = ordinary_turn.set(ordinary)
         try:
+            if getattr(event, "_agentteams_leader_intake", False):
+                from hermes_matrix.message_execution import quiet_intake
+                return await quiet_intake(self, ordinary, event, session_key)
             return await self._process_managed_message(event, session_key)
         finally:
             ordinary_turn.reset(scope)
@@ -932,6 +939,13 @@ class MatrixAdapter(_NativeMatrixAdapter):
             voice_gate=voice_gate,
         )
         if ctx is None:
+            if not is_dm and getattr(self, "_shared_sync", None) is not None:
+                from leader_room_input import managed_leader_room_input
+
+                raw = {"type": "m.room.message", "sender": sender, "content": source_content}
+                if await asyncio.to_thread(managed_leader_room_input, room_id, raw, str(self._user_id)):
+                    await self._accept_matrix_input(room_id, sender, event_id, source_content, "message", leader_intake=True)
+                    return None
             if not is_dm:
                 await self._accept_matrix_input(room_id, sender, event_id, source_content, "context")
                 display = await self._get_display_name(room_id, sender)

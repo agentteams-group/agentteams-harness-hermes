@@ -10,6 +10,7 @@ import logging
 import time
 
 from task_coordination import requires_room_history
+from leader_room_input import is_leader_intake, quiet_leader_result, triage_prompt
 from task_recovery import RecoveryConflict
 from worker_sessions import WorkerSessions
 from worker_matrix_history import history_blocking
@@ -19,6 +20,16 @@ from hermes_matrix.session_cache import session_fingerprint
 logger = logging.getLogger(__name__)
 # The pinned gateway copies this context when it submits the agent worker thread.
 ordinary_turn = ContextVar("hermes_ordinary_turn", default=None)
+
+
+async def quiet_intake(adapter, turn, event, session_key):
+    result = await adapter._process_managed_message(event, session_key)
+    current = await asyncio.to_thread(turn.matrix.message, turn.identity["event_key"])
+    # The native adapter may skip its send hook on an empty final response.
+    if current["recovery"] == "resume":
+        await asyncio.to_thread(turn.matrix.message_save_reply, turn.identity, "NO_REPLY")
+        await asyncio.to_thread(turn.matrix.message_complete, turn.identity)
+    return result
 
 
 def native_gateway_restoring(adapter):
@@ -227,6 +238,9 @@ class PendingInputs:
         await self.adapter._recover_tasks(work["task_id"], only_team=work["team_id"], source_event=event)
 
     async def deliver(self, saved):
+        if is_leader_intake(saved["input"]) and quiet_leader_result(saved["saved_result"]):
+            await asyncio.to_thread(self.matrix.message_complete, saved["identity"])
+            return None
         from hermes_matrix.saved_reply import deliver, check_binding
         if saved["recovery"] != "deliver" or saved["execution"]["state"] != "active":
             raise RecoveryConflict("Worker cannot send an unowned or unverified reply")
@@ -273,8 +287,12 @@ class PendingInputs:
                 native_event.text += "\nEarlier room messages (context only):\n" + json.dumps(allowed, ensure_ascii=False)
         elif claimed["execution"].get("checkpoint"):
             native_event.text = claimed["resume_text"] + "\n" + native_event.text
+        leader_intake = is_leader_intake(entry)
+        if leader_intake:
+            native_event.text = triage_prompt(room, event_id, native_event.text)
+            native_event._agentteams_leader_intake = True
         from hermes_matrix.task_inputs import steer
-        if not entry.get("promoted_for") and await steer(self.adapter, entry) is not None:
+        if not leader_intake and not entry.get("promoted_for") and await steer(self.adapter, entry) is not None:
             return
         session_key = runner._session_key_for_source(native_event.source)
         if runner._is_session_running(session_key) or session_key in self.adapter._active_sessions:

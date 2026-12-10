@@ -30,8 +30,8 @@ class Admission:
         self.release = asyncio.Event()
         self.item = self.error = None
 
-    async def retain(self, matrix, room, event_id, source, intent, task_id):
-        self.item = await asyncio.to_thread(matrix.prepare_input, room, event_id, source, intent, task_id=task_id)
+    async def retain(self, matrix, room, event_id, source, intent, task_id, *, leader_intake=False):
+        self.item = await asyncio.to_thread(matrix.prepare_input, room, event_id, source, intent, task_id=task_id, **({"leader_intake": True} if leader_intake else {}))
         self.ready.set()
         await self.release.wait()
         return matrix_event_key(room, event_id)
