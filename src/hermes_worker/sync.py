@@ -33,6 +33,7 @@ import time
 from pathlib import Path
 from typing import Any, Callable, Coroutine, Optional
 import yaml
+from worker_runtime_config import refresh_worker_snapshot
 
 logger = logging.getLogger(__name__)
 
@@ -390,9 +391,11 @@ class FileSync:
             return f"{_MC_ALIAS}/{self.bucket}/teams/{team_id}/shared/"
         return f"{_MC_ALIAS}/{self.bucket}/shared/"
 
-    def get_config(self) -> dict[str, Any]:
+    def get_config(self, *, runtime_text: str | None = None) -> dict[str, Any]:
         """Load Worker transport authority, with an older-Controller fallback."""
-        runtime_text = self._cat(f"{self._prefix}/runtime/runtime.yaml")
+        persist_runtime = runtime_text is None
+        if runtime_text is None:
+            runtime_text = self._cat(f"{self._prefix}/runtime/runtime.yaml")
         runtime = (yaml.safe_load(runtime_text) or {}) if runtime_text else {}
         transport = runtime.get("matrix", {}).get("transport")
         if transport is not None and runtime.get("member", {}).get("runtime") == "hermes":
@@ -421,11 +424,12 @@ class FileSync:
                 projected = json.loads(legacy)
             # The bridge must consume the exact standard snapshot just read,
             # rather than a previous generation left by a native mirror.
-            path = self.local_dir / "runtime/runtime.yaml"
-            path.parent.mkdir(parents=True, exist_ok=True)
-            with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, delete=False) as pending:
-                pending.write(runtime_text)
-            os.replace(pending.name, path)
+            if persist_runtime:
+                path = self.local_dir / "runtime/runtime.yaml"
+                path.parent.mkdir(parents=True, exist_ok=True)
+                with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, delete=False) as pending:
+                    pending.write(runtime_text)
+                os.replace(pending.name, path)
             projected.setdefault("channels", {})["matrix"] = matrix
             return projected
         text = self._cat(f"{self._prefix}/openclaw.json")
@@ -475,6 +479,24 @@ class FileSync:
         """Pull SKILL.md for a given skill name."""
         return self._cat(f"{self._prefix}/skills/{skill_name}/SKILL.md")
 
+    def pull_runtime_config(self) -> bool:
+        self._ensure_alias()
+
+        def validate(path: Path):
+            text = path.read_text(encoding="utf-8")
+            candidate = yaml.safe_load(text)
+            member = candidate.get("member", {})
+            if member.get("runtime") not in (None, "hermes"):
+                raise ValueError("runtime.yaml must describe a Hermes member")
+            if member.get("runtimeName") not in (None, self.worker_name):
+                raise ValueError("runtime.yaml Worker identity does not match Hermes")
+            self.get_config(runtime_text=text)
+            return candidate
+
+        return refresh_worker_snapshot(
+            self.local_dir / "runtime/runtime.yaml", self._object_path(""), self.worker_name, validate,
+        ) is not None
+
     def pull_all(self) -> list[str]:
         """Pull Manager-managed files only. Returns list of filenames that changed.
 
@@ -488,7 +510,6 @@ class FileSync:
         changed: list[str] = []
         files: dict[str, list[str]] = {
             "openclaw.json": [f"{self._prefix}/openclaw.json"],
-            "runtime/runtime.yaml": [f"{self._prefix}/runtime/runtime.yaml"],
             "config/mcporter.json": [
                 f"{self._prefix}/config/mcporter.json",
                 f"{self._prefix}/mcporter-servers.json",
