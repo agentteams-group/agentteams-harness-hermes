@@ -385,10 +385,14 @@ class Worker:
             desired = runtime.get("desired", {})
             marker = skills_dir / ".agentteams-skill-assignments"
             managed = runtime.get("member", {}).get("runtime") == "hermes" and ("skills" in desired or marker.exists())
-            skill_names = (desired.get("skills") or []) if managed else published
-            previous = json.loads(marker.read_text()) if managed and marker.exists() else published
-            if not isinstance(skill_names, list) or not isinstance(previous, list):
+            assigned = desired.get("skills") or []
+            previous = json.loads(marker.read_text()) if managed and marker.exists() else []
+            if not isinstance(assigned, list) or not isinstance(previous, list):
                 raise ValueError("invalid Worker skill list")
+            # Retain existing published/built-in skills outside Controller assignment.
+            # Remember removed assignments so their retained storage copies stay inactive.
+            owned = set(previous) | set(assigned)
+            skill_names = sorted((set(published) - owned) | set(assigned)) if managed else published
         except Exception as exc:
             report_warnings([f"Skill sync failed ({type(exc).__name__})"])
             return False
@@ -434,14 +438,14 @@ class Worker:
         # they don't leak into the agent's tool list.
         keep = set(skill_names) | {"file-sync"}
         for child in list(skills_dir.iterdir()):
-            if child.is_dir() and child.name not in keep and (not managed or child.name in previous):
+            if child.is_dir() and child.name not in keep and (not managed or child.name in owned):
                 try:
                     shutil.rmtree(child)
                     logger.info("Removed stale hermes skill: %s", child.name)
                 except OSError as exc:
                     logger.debug("Could not remove %s: %s", child, exc)
         if managed:
-            marker.write_text(json.dumps(sorted(keep)))
+            marker.write_text(json.dumps(sorted(owned)))
         return not warnings
 
     # ------------------------------------------------------------------
