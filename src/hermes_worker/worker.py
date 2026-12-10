@@ -18,16 +18,19 @@ Bootstrap flow (mirrors copaw_worker.worker.Worker):
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import os
 import platform
 import shutil
 import sqlite3
 import stat
+import subprocess
 from contextlib import closing
 from pathlib import Path
 from typing import Any, Dict, Optional
 
+import yaml
 from rich.console import Console
 from rich.panel import Panel
 
@@ -39,6 +42,7 @@ from hermes_worker.bridge import (
 from hermes_worker.config import WorkerConfig
 from hermes_worker.sync import FileSync, push_loop, sync_loop
 from agentteams_skill_warnings import check_skill, report_warnings
+from worker_runtime_config import WORKER_CONFIG_REFRESH_SECONDS, sync_skill_files
 
 console = Console()
 logger = logging.getLogger(__name__)
@@ -53,6 +57,8 @@ class Worker:
         self.sync: Optional[FileSync] = None
         self._hermes_home: Path = config.hermes_home
         self._gateway_task: Optional[asyncio.Task] = None
+        self._runtime_task: Optional[asyncio.Task] = None
+        self._runtime_apply_pending = False
         self._stopping = False
 
     # ------------------------------------------------------------------
@@ -74,6 +80,12 @@ class Worker:
             return
         self._stopping = True
         console.print("[yellow]Stopping hermes worker...[/yellow]")
+        if self._runtime_task is not None:
+            self._runtime_task.cancel()
+            try:
+                await self._runtime_task
+            except asyncio.CancelledError:
+                pass
         if self._gateway_task and not self._gateway_task.done():
             self._gateway_task.cancel()
             try:
@@ -170,6 +182,7 @@ class Worker:
             )
         )
         asyncio.create_task(push_loop(self.sync, check_interval=5))
+        self._runtime_task = asyncio.create_task(self._watch_runtime_config())
 
         console.print("[bold green]Hermes worker initialized.[/bold green]")
         return True
@@ -359,17 +372,26 @@ class Worker:
     # Skills sync — mirror MinIO into ${HERMES_HOME}/skills/
     # ------------------------------------------------------------------
 
-    def _sync_skills(self) -> None:
+    def _sync_skills(self, *, refresh: bool = False) -> bool:
         if self.sync is None:
-            return
+            return True
         skills_dir = self._hermes_home / "skills"
         skills_dir.mkdir(parents=True, exist_ok=True)
 
         try:
-            skill_names = self.sync.list_skills()
+            published = self.sync.list_skills()
+            runtime_path = self.sync.local_dir / "runtime/runtime.yaml"
+            runtime = (yaml.safe_load(runtime_path.read_text()) or {}) if runtime_path.is_file() else {}
+            desired = runtime.get("desired", {})
+            marker = skills_dir / ".agentteams-skill-assignments"
+            managed = runtime.get("member", {}).get("runtime") == "hermes" and ("skills" in desired or marker.exists())
+            skill_names = (desired.get("skills") or []) if managed else published
+            previous = json.loads(marker.read_text()) if managed and marker.exists() else published
+            if not isinstance(skill_names, list) or not isinstance(previous, list):
+                raise ValueError("invalid Worker skill list")
         except Exception as exc:
             report_warnings([f"Skill sync failed ({type(exc).__name__})"])
-            return
+            return False
         if not skill_names:
             logger.info("No skills published in MinIO for %s", self.worker_name)
 
@@ -379,21 +401,27 @@ class Worker:
             src_dir = self.sync.local_dir / "skills" / name
             dst_dir = skills_dir / name
             try:
-                if name in {".", ".."} or "/" in name or "\\" in name:
+                if not name or name in {".", ".."} or "/" in name or "\\" in name:
                     raise ValueError("invalid skill name")
                 if not src_dir.resolve().is_relative_to((self.sync.local_dir / "skills").resolve()):
                     raise ValueError("skill path escapes workspace")
-                check_skill(src_dir)
-                dst_dir.mkdir(parents=True, exist_ok=True)
-                for src_file in src_dir.rglob("*"):
-                    if not src_file.is_file():
-                        continue
-                    rel = src_file.relative_to(src_dir)
-                    dst_file = dst_dir / rel
-                    dst_file.parent.mkdir(parents=True, exist_ok=True)
-                    shutil.copy2(src_file, dst_file)
-                    if dst_file.suffix == ".sh":
-                        dst_file.chmod(dst_file.stat().st_mode | 0o111)
+                if refresh:
+                    sync_skill_files(self.sync._object_path(""), self.worker_name, name, dst_dir)
+                    for script in dst_dir.rglob("*.sh"):
+                        if script.is_file():
+                            script.chmod(script.stat().st_mode | 0o111)
+                else:
+                    check_skill(src_dir)
+                    dst_dir.mkdir(parents=True, exist_ok=True)
+                    for src_file in src_dir.rglob("*"):
+                        if not src_file.is_file():
+                            continue
+                        rel = src_file.relative_to(src_dir)
+                        dst_file = dst_dir / rel
+                        dst_file.parent.mkdir(parents=True, exist_ok=True)
+                        shutil.copy2(src_file, dst_file)
+                        if dst_file.suffix == ".sh":
+                            dst_file.chmod(dst_file.stat().st_mode | 0o111)
                 installed.append(name)
             except Exception as exc:
                 warnings.append(f"Skill {name}: load failed ({type(exc).__name__})")
@@ -404,14 +432,17 @@ class Worker:
 
         # Drop stale skills that are no longer published by the Manager so
         # they don't leak into the agent's tool list.
-        keep = set(installed) | {"file-sync"}
+        keep = set(skill_names) | {"file-sync"}
         for child in list(skills_dir.iterdir()):
-            if child.is_dir() and child.name not in keep:
+            if child.is_dir() and child.name not in keep and (not managed or child.name in previous):
                 try:
                     shutil.rmtree(child)
                     logger.info("Removed stale hermes skill: %s", child.name)
                 except OSError as exc:
                     logger.debug("Could not remove %s: %s", child, exc)
+        if managed:
+            marker.write_text(json.dumps(sorted(keep)))
+        return not warnings
 
     # ------------------------------------------------------------------
     # mcporter config copy
@@ -438,22 +469,40 @@ class Worker:
     # File sync callback
     # ------------------------------------------------------------------
 
-    async def _on_files_pulled(self, pulled_files: list[str]) -> None:
+    async def _watch_runtime_config(self) -> None:
+        while not self._stopping:
+            await asyncio.sleep(WORKER_CONFIG_REFRESH_SECONDS)
+            if self.sync is None:
+                continue
+            try:
+                changed = await asyncio.to_thread(self.sync.pull_runtime_config)
+                if changed or self._runtime_apply_pending:
+                    self._runtime_apply_pending = True
+                    self._runtime_apply_pending = not await self._on_files_pulled(["runtime/runtime.yaml"])
+            except (OSError, ValueError, RuntimeError, TypeError, KeyError, subprocess.SubprocessError, yaml.YAMLError) as error:
+                logger.warning("Runtime config refresh failed: %s", type(error).__name__)
+
+    async def _on_files_pulled(self, pulled_files: list[str]) -> bool:
         """React to Manager-side file changes by re-bridging only when needed."""
         if self.sync is None:
-            return
+            return True
 
         if any(f.startswith("skills/") for f in pulled_files):
             self._sync_skills()
+        skills_ready = True
+        if "runtime/runtime.yaml" in pulled_files:
+            skills_ready = await asyncio.to_thread(self._sync_skills, refresh=True)
         if "config/mcporter.json" in pulled_files:
             self._copy_mcporter_config()
 
         if "openclaw.json" not in pulled_files and "runtime/runtime.yaml" not in pulled_files:
-            return
+            return skills_ready
 
         console.print("[yellow]openclaw.json changed; re-bridging...[/yellow]")
         try:
-            openclaw_cfg = self.sync.get_config()
+            runtime_path = self.sync.local_dir / "runtime/runtime.yaml"
+            runtime_text = runtime_path.read_text() if runtime_path.is_file() else None
+            openclaw_cfg = self.sync.get_config(runtime_text=runtime_text)
             soul = self._read_text_file(self.sync.local_dir / "SOUL.md")
             agents = self._read_text_file(self.sync.local_dir / "AGENTS.md")
             bridge_openclaw_to_hermes(
@@ -465,7 +514,9 @@ class Worker:
                 "settings that aren't hot-reloadable.[/green]"
             )
         except Exception as exc:
-            console.print(f"[red]Re-bridge failed: {exc}[/red]")
+            logger.warning("Runtime bridge application failed: %s", type(exc).__name__)
+            return False
+        return skills_ready
 
     # ------------------------------------------------------------------
     # Helpers
