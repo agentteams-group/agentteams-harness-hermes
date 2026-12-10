@@ -146,7 +146,13 @@ class TaskTurn:
             # A post-turn review fork cannot reuse a Task lease after submission.
             self.previous_callbacks['skip_background_review'] = (agent, getattr(agent, 'skip_background_review', False))
             agent.skip_background_review = True
-        if self.progress:
+        quiet_intake = getattr(self.event, "_agentteams_leader_intake", False)
+        if quiet_intake:
+            for name in ("tool_progress_callback", "reasoning_callback", "status_callback",
+                         "notice_callback", "interim_assistant_callback", "stream_delta_callback"):
+                self.previous_callbacks[name] = (agent, getattr(agent, name, None))
+                setattr(agent, name, None)
+        elif self.progress:
             for name, callback in [('tool_start_callback', self.progress.tool_started),
                                    ('tool_complete_callback', self.progress.tool_completed),
                                    ('reasoning_callback', self.progress.reasoning)]:
@@ -231,6 +237,9 @@ class TaskTurn:
                 common("task_context").model_context(self.context.get("context") or {}), default=str))
         if self.context.get("roster"):
             pieces.append("[Registered public team identities]\n" + json.dumps(self.context["roster"]))
+        if getattr(self.event, "_agentteams_leader_intake", False):
+            from leader_room_input import TRIAGE_INSTRUCTIONS
+            pieces.append(TRIAGE_INSTRUCTIONS)
         pieces.extend(self.receipts.values())
         return "\n\n".join(pieces)
 
@@ -406,6 +415,10 @@ def install():
     @wraps(execute)
     def tool(function_name, arguments, *args, **kwargs):
         turn = current_turn.get()
+        if (turn and getattr(turn.event, "_agentteams_leader_intake", False)
+                and function_name == "mcp__teamharness__message" and isinstance(arguments, dict)
+                and arguments.get("target") == "room:" + turn.context["sourceRoom"]):
+            arguments = {**arguments, "replyToEventId": turn.context["sourceEvent"]}
         if turn and function_name == TASK_TOOL:
             try:
                 return turn.invoke(arguments)

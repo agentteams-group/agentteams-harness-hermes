@@ -377,6 +377,11 @@ class MatrixAdapter(_NativeMatrixAdapter):
         if str(getattr(event, "type", "")) == "org.agentteams.coordination" and "org.agentteams.coordination" not in content:
             return
         if "org.agentteams.coordination" not in content and content.get("org.agentteams.progress_only") is not True:
+            if getattr(self, "_shared_sync", None) is not None:
+                from leader_room_input import is_automatic_delegation_return
+                raw = {"sender": str(event.sender), "content": content}
+                if await asyncio.to_thread(is_automatic_delegation_return, str(event.room_id), raw, str(self._user_id)):
+                    return
             return await super()._on_room_message(event)
         try:
             from task_coordination import notification
