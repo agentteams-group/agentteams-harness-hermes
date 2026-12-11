@@ -89,6 +89,17 @@ def _acknowledge(turn, agent, candidates, *, rows=None):
         snapshot = matrix.native_input(key)
         if not matrix.native_current(snapshot, agent.session_id, digest):
             matrix.native_committed(key, snapshot, agent.session_id, digest)
+        progress = getattr(turn, "progress", None)
+        if progress:
+            if "control" in item:
+                source = item["control"]
+                source_id, body = source["event_id"], source["body"]
+            elif "entry" in item:
+                source = item["entry"]
+                source_id, body = source["event_id"], source["input"]["content"]["body"]
+            else:
+                source_id, body = item["event_id"], item["body"]
+            progress.continue_after(source_id, body)
         if item.get("group_receipts") is not None:
             item["group_receipts"].put(item["control"])
         elif item.get("direct_receipts") is not None:
