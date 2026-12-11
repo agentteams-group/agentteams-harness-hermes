@@ -700,7 +700,7 @@ class MatrixAdapter(_NativeMatrixAdapter):
                     agent = runner._running_agents.get(run["session_key"]) if runner else None
                 if agent is not None and not run["task"].done():
                     turn.supplements[key] = {"text": text, "agent": agent, "direct_receipts": self._session_receipts,
-                                             "room": run["room"], "event_id": event.message_id}
+                                             "room": run["room"], "event_id": event.message_id, "body": event.text}
                     if agent.steer(text, ticket=key):
                         return
                     turn.supplements.pop(key, None)
@@ -868,6 +868,11 @@ class MatrixAdapter(_NativeMatrixAdapter):
                     content['org.agentteams.run_id'] = display.run_id
                     if isinstance(content.get('m.new_content'), dict):
                         content['m.new_content']['org.agentteams.run_id'] = display.run_id
+                    for payload in (content, content.get('m.new_content')):
+                        if (display.supplement_id and isinstance(payload, dict) and payload.get('msgtype') == 'm.text'
+                                and 'org.agentteams.run' not in payload):
+                            payload['org.agentteams.run'] = {'version': '1', 'run_id': display.run_id,
+                                                           'supplement_event_id': display.supplement_id}
                 if _coordination_turn.get() == "assistant_digest" and "org.agentteams.approval" not in content:
                     return None
                 apply_outbound_mentions(content, self_user_id=self._user_id)

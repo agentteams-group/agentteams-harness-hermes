@@ -1,8 +1,33 @@
 import asyncio
 import importlib.util
 from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
 
 from hermes_matrix.progress import MatrixProgress
+
+
+def test_accepted_supplement_keeps_an_in_flight_tool_in_the_original_segment():
+    async def check():
+        sent = []
+        async def send(room, content):
+            sent.append(content)
+            return '$' + str(len(sent))
+        event = SimpleNamespace(message_id='$original', text='列出文件', source=SimpleNamespace(chat_id='!task'))
+        display = MatrixProgress(send, event)
+        running = {'type': 'tool_call', 'tool_call_id': 'first', 'status': 'running'}
+        await display.publish('tool:first', running)
+        # Set the native boundary and publish a delayed edit for the old tool.
+        with patch('runtime_feedback.generate_feedback', new=AsyncMock(return_value='好，我会改为查看当前路径。')):
+            display.continue_after('$supplement', '只看当前路径')
+            await asyncio.sleep(0)
+            await asyncio.sleep(0)
+        await display.publish('tool:first', {**running, 'status': 'succeeded'}, segment=display.supplement_id)
+        await display.publish('tool:next', {**running, 'tool_call_id': 'next'}, segment=display.supplement_id)
+        feedback = next(row for row in sent if row['org.agentteams.run'].get('supplement_ack'))
+        assert feedback['body'] == '好，我会改为查看当前路径。'
+        assert 'supplement_event_id' not in sent[-2]['m.new_content']['org.agentteams.run']
+        assert sent[-1]['org.agentteams.run']['supplement_event_id'] == '$supplement'
+    asyncio.run(check())
 
 
 def test_native_failure_survives_gateway_error_handling():
