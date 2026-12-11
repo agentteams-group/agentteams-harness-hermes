@@ -66,7 +66,7 @@ def main():
             from hermes_matrix.progress import current_progress
             closing = _coordination_turn.set("main_task_ready")
             turn = current_turn.set(SimpleNamespace(phase_complete=True, context={"sourceEvent":"$ready"}))
-            progress = current_progress.set(SimpleNamespace(run_id="close-run"))
+            progress = current_progress.set(SimpleNamespace(run_id="close-run", supplement_id=None))
             try:
                 final = {"msgtype":"m.text", "body":"验收通过，已交付页面和测试报告。",
                          "m.relates_to":{"rel_type":"m.thread", "event_id":"$ready",
