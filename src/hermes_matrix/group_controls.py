@@ -26,7 +26,7 @@ async def run_group(adapter, event, session_key, run_native):
     task = getattr(event, "_agentteams_recovery", None)
     group = None
     if not task:
-        group = await asyncio.to_thread(GroupRun.start, "hermes", room, event.source.user_id, turn.progress.run_id)
+        group = await asyncio.to_thread(GroupRun.start, "hermes", room, event.source.user_id, turn.progress.run_id, steer_media=True)
         if not group:
             return await run_native(event, session_key)
 
@@ -48,7 +48,7 @@ async def run_group(adapter, event, session_key, run_native):
             await flush_receipts()
             if not group:
                 group = await asyncio.to_thread(GroupRun.start, "hermes", room, event.source.user_id,
-                                                turn.progress.run_id, task=task)
+                                                turn.progress.run_id, task=task, steer_media=True)
             if group:
                 pending.extend(await asyncio.to_thread(group.poll))
             while pending:
@@ -71,7 +71,21 @@ async def run_group(adapter, event, session_key, run_native):
                     from hermes_matrix.prompt_origin import revoke
                     revoke()
                     key = control["key"]
-                    text = supplement_text(control['event_id'], control['body'])
+                    body = control["body"]
+                    if control.get("kind") in {"image", "file"}:
+                        if "cached_path" not in control:
+                            msgtype = "m.image" if control["kind"] == "image" else "m.file"
+                            kind, mime, voice = adapter._classify_inbound_media(msgtype, control.get("mimetype", ""), {})
+                            try:
+                                control["cached_path"] = await adapter._download_and_cache_media(
+                                    control["mxc_url"], control["event_id"], None, kind, mime, voice, control["filename"])
+                            except Exception:
+                                control["cached_path"] = None
+                        if not control["cached_path"] or done.is_set():
+                            await asyncio.to_thread(group.settle, pending.pop(0), "rejected", "run_ending")
+                            continue
+                        body += f"\nMatrix attachment: {control['cached_path']}"
+                    text = supplement_text(control["event_id"], body)
                     turn.supplements[key] = {"text": text, "agent": agent, "control": control,
                                              "group_receipts": receipts}
                     if not agent.steer(text, ticket=key):

@@ -455,7 +455,7 @@ class MatrixAdapter(_NativeMatrixAdapter):
             }[status],
             "com.agentteams.execution": {
                 "run_id": run["event"].message_id, "status": status,
-                "capabilities": ["stop", "steer"], "steering_mode": "native",
+                "capabilities": ["stop", "steer", "steer_media"], "steering_mode": "native",
                 **({"message_id": run["message_id"]} if run.get("message_id") else {}),
             },
         })
@@ -680,11 +680,19 @@ class MatrixAdapter(_NativeMatrixAdapter):
                 return await super().handle_message(event)
             return
         runner = getattr(self._message_handler, "__self__", None)
-        if action == "steer" and not getattr(event, "media_urls", None):
-            if not event.text.strip():
+        if action == "steer":
+            body = event.text or ""
+            if raw.get("msgtype") in {"m.image", "m.file"} or getattr(event, "media_urls", None):
+                paths = [path for path in getattr(event, "media_urls", None) or [] if Path(path).is_absolute() and Path(path).is_file()]
+                if not paths:
+                    if not retained_steer:
+                        return await super().handle_message(event)
+                    return
+                body += f"\nMatrix attachment: {paths[0]}"
+            if not body.strip():
                 return
             from hermes_matrix.task_inputs import supplement_text
-            text = supplement_text(event.message_id, event.text)
+            text = supplement_text(event.message_id, body)
             active = run["event"]
             turn = getattr(active, "_agentteams_task_turn", None)
             ordinary = getattr(active, "_agentteams_message", None)
@@ -728,15 +736,7 @@ class MatrixAdapter(_NativeMatrixAdapter):
                 break
             await asyncio.sleep(0.05)
         await asyncio.shield(run["task"])
-        if action == "steer":
-            inputs = [*run["inputs"], event.text]
-            event._agentteams_inputs = inputs
-            event._agentteams_input_ids = [*run.get("input_ids", [run["event"].message_id]), event.message_id]
-            event.text = "Keep earlier requirements unless the user explicitly changes them. Preserve completed work and address the original request and these supplements in one final response.\n\n" + "\n\n".join(
-                f"[Message {identity}]\n{text}" for identity, text in zip(event._agentteams_input_ids, inputs))
-            if self._session_receipts:
-                await asyncio.to_thread(self._session_receipts.link, event.source.chat_id, event.message_id, event._agentteams_input_ids)
-            return await super().handle_message(event)
+
     async def _send_dashboard_approval(self, room_id, text, approval):
         from mautrix.types import EventType, RoomID
         return await self._client.send_message_event(
@@ -1005,7 +1005,7 @@ class MatrixAdapter(_NativeMatrixAdapter):
         mention_claimed: bool = False,
     ) -> None:
         """Downgrade images to text when the active model lacks vision."""
-        if msgtype == "m.image" and not self._vision_enabled:
+        if msgtype == "m.image" and not self._vision_enabled and "com.agentteams.control" not in source_content:
             body = source_content.get("body", "") or ""
             display_body = body or "image"
             placeholder = (

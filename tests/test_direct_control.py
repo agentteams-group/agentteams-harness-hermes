@@ -197,7 +197,7 @@ def test_native_shell_exits_before_stop_ack_and_supplement(monkeypatch, tmp_path
     asyncio.run(check())
 
 
-def test_supplements_use_native_steer_without_stopping_the_active_task(monkeypatch):
+def test_supplements_use_native_steer_without_stopping_the_active_task(monkeypatch, tmp_path):
     monkeypatch.setenv("MATRIX_ALLOWED_USERS", "@human:test")
 
     async def check():
@@ -221,13 +221,19 @@ def test_supplements_use_native_steer_without_stopping_the_active_task(monkeypat
         try:
             for index in range(2):
                 supplement = message(f"$supplement-{index}", f"additional {index}", "steer")
-                await adapter.handle_message(supplement)
+                if index == 1:
+                    attachment = tmp_path / "report.txt"
+                    attachment.write_text("test")
+                    supplement.media_urls = [str(attachment)]
+                    supplement.raw_message["msgtype"] = "m.file"
+                await asyncio.wait_for(adapter.handle_message(supplement), 2)
                 assert supplement.text == f"additional {index}"
                 assert forwarded[-1].message_id == supplement.message_id
                 assert forwarded[-1].source is supplement.source
             accepted = agent._drain_pending_steer()
             assert accepted.count("one final response") == 2
             assert accepted.index("$supplement-0") < accepted.index("$supplement-1")
+            assert str(attachment) in accepted
             assert "additional 0" in accepted and "additional 1" in accepted
             assert not task.done() and not task.cancelling()
             assert not run.get("stopped")
