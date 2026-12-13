@@ -25,6 +25,7 @@ class MatrixProgress:
         self.loop = asyncio.get_running_loop()
         self.lock, self.reasoning_lock = asyncio.Lock(), threading.Lock()
         self.pending, self.calls, self.reasoning_text = [], {}, ''
+        self.reasoning_step, self.last_preview = 0, None
         self.failed = False
         self.request = getattr(event, 'text', '') or ''
         self.supplement_id = None
@@ -51,20 +52,34 @@ class MatrixProgress:
         self.pending.append(asyncio.run_coroutine_threadsafe(operation, self.loop))
 
     def reasoning(self, delta):
+        from run_progress import progress_text
         with self.reasoning_lock:
             self.reasoning_text = (self.reasoning_text + delta)[:4096]
+            now = time.monotonic()
+            if self.last_preview is not None and now - self.last_preview < 2:
+                return
+            text = progress_text(self.reasoning_text)
+            if text.strip():
+                self.last_preview = now
+                self.submit(self.preview(self.reasoning_step, text, self.supplement_id))
 
-    def take_reasoning(self):
+    async def preview(self, step, text, segment):
+        if step == self.reasoning_step:
+            await self.publish(f'reasoning:{step}', {'type': 'thinking', 'content': text, 'isStreaming': True},
+                               segment=segment)
+
+    def finish_reasoning(self):
+        from run_progress import progress_text
         with self.reasoning_lock:
-            text, self.reasoning_text = self.reasoning_text, ''
-        return text
+            text = progress_text(self.reasoning_text)
+            self.reasoning_text, self.last_preview = '', None
+            if text:
+                self.submit(self.publish(f'reasoning:{self.reasoning_step}', {'type': 'thinking', 'content': text},
+                                         segment=self.supplement_id))
+                self.reasoning_step += 1
 
     def tool_started(self, identity, name, arguments):
-        from run_progress import progress_text
-        text = progress_text(self.take_reasoning())
-        if text:
-            self.submit(self.publish('reasoning:' + identity, {'type': 'thinking', 'content': text},
-                                     segment=self.supplement_id))
+        self.finish_reasoning()
         self.submit(self.tool(identity, name, arguments, segment=self.supplement_id))
 
     def tool_completed(self, identity, name, arguments, result):
@@ -99,10 +114,7 @@ class MatrixProgress:
 
     async def finish(self, *, failed=False, phase_complete=False):
         failed = failed or self.failed
-        from run_progress import progress_text
-        text = progress_text(self.take_reasoning())
-        if text:
-            self.submit(self.publish('reasoning:final', {'type': 'thinking', 'content': text}, segment=self.supplement_id))
+        self.finish_reasoning()
         for future in self.pending:
             await asyncio.wrap_future(future)
         await self.publish('ending', {'type': 'error', 'kind': 'failed' if failed else 'quiet',

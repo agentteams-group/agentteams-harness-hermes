@@ -94,3 +94,25 @@ def test_successful_task_phase_closes_progress_and_keeps_its_run_on_recovery():
         assert all(row['org.agentteams.run']['blocks'][0]['kind'] == 'quiet' for row in sent)
         assert all(row['org.agentteams.progress_only'] for row in sent)
     asyncio.run(check())
+
+
+def test_partial_progress_is_visible_before_tool_use_and_finalizes_in_place():
+    async def check():
+        sent = []
+        ready = asyncio.Event()
+
+        async def send(room, content):
+            sent.append(content)
+            ready.set()
+            return '$' + str(len(sent))
+
+        display = MatrixProgress(send, SimpleNamespace(message_id='$source', source=SimpleNamespace(chat_id='!task')))
+        display.reasoning('first')
+        await asyncio.wait_for(ready.wait(), 1)
+        display.reasoning(' second')
+        await display.finish()
+        assert len(sent) == 3
+        assert sent[0]['org.agentteams.run']['blocks'][0]['isStreaming']
+        assert sent[1]['m.relates_to'] == {'rel_type': 'm.replace', 'event_id': '$1'}
+        assert sent[1]['m.new_content']['org.agentteams.run']['blocks'][0]['content'] == 'first second'
+    asyncio.run(check())
