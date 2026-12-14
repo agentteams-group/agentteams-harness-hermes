@@ -1,6 +1,7 @@
 """Publish native lifecycle callbacks as ID-correlated Matrix run blocks."""
 import asyncio
 from contextvars import ContextVar
+from functools import wraps
 import logging
 import threading
 import time
@@ -9,6 +10,31 @@ from run_progress import progress_value as bounded
 
 current_progress = ContextVar('agentteams_matrix_progress', default=None)
 logger = logging.getLogger(__name__)
+
+
+def with_context_progress(compress):
+    """Correlate both edges with this turn. Do not publish the summary."""
+    @wraps(compress)
+    def wrapped(agent, *args, **kwargs):
+        display = current_progress.get()
+        if not display:
+            return compress(agent, *args, **kwargs)
+        identity = f"context-{time.monotonic_ns()}"
+        block = dict(type="tool_call", tool_name="context_compaction",
+                     tool_call_id=identity, arguments={}, status="running")
+        display.submit(display.publish(identity, block, segment=display.supplement_id))
+        compressor = getattr(agent, "context_compressor", None)
+        count = getattr(compressor, "compression_count", 0)
+        status = "failed"
+        try:
+            result = compress(agent, *args, **kwargs)
+            if getattr(compressor, "compression_count", 0) > count:
+                status = "succeeded"
+            return result
+        finally:
+            display.submit(display.publish(identity, dict(block, status=status,
+                                                          finished_at=int(time.time() * 1000))))
+    return wrapped
 
 
 def task_run_id(team, task, generation):

@@ -26,7 +26,9 @@ def configuration():
             return native_configuration(home)
         key_env = doc.get("credentials", {}).get("gatewayKeyEnv", "AGENTTEAMS_WORKER_GATEWAY_KEY")
         key = os.getenv(key_env, "").strip() or binding.get("gatewayKey", "")
-        return binding["gatewayUrl"], key, binding["model"], WIRE
+        default_mode = "codex_responses" if binding["model"].rsplit("/", 1)[-1].lower().startswith("gpt-") else ""
+        wire = "responses" if os.getenv("HERMES_API_MODE", default_mode) == "codex_responses" else WIRE
+        return binding["gatewayUrl"], key, binding["model"], wire
     return native_configuration(home)
 
 
@@ -71,6 +73,8 @@ def check(config):
     headers = {"Authorization": "Bearer " + key, "Content-Type": "application/json"}
     payload = {"model": model, "messages": [{"role": "user", "content": "Reply with one word: ok"}], "max_tokens": 256, "stream": False}
     suffix = "/chat/completions"
+    if wire == "chat" and model.rsplit("/", 1)[-1].lower().startswith("gpt-"):
+        payload["max_completion_tokens"] = payload.pop("max_tokens")
     if wire == "messages":
         suffix = "/messages"
         headers["anthropic-version"] = "2023-06-01"

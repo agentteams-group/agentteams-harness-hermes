@@ -123,6 +123,7 @@ class MatrixAdapter(_NativeMatrixAdapter):
     """Thin subclass that overlays AgentTeams policy on hermes native Matrix."""
 
     _session_receipts = None
+    _room_context = None
 
     def __init__(self, config: PlatformConfig):
         super().__init__(config)
@@ -287,6 +288,8 @@ class MatrixAdapter(_NativeMatrixAdapter):
 
     async def _send_final_text(self, event, session_key, text_content, metadata,
                                is_ephemeral_response, ephemeral_ttl, record_delivery):
+        if (_coordination_turn.get() == "main_task_ready" and text_content.strip() in {"", "NO_REPLY"}):
+            return
         ordinary = getattr(event, "_agentteams_message", None)
         if ordinary:
             if ordinary.group_stopping:
@@ -465,6 +468,8 @@ class MatrixAdapter(_NativeMatrixAdapter):
 
     @tracks_native_activity
     async def _process_message_background(self, event, session_key):
+        if self._room_context:
+            await self._room_context.before_run(session_key)
         if os.getenv("AGENTTEAMS_CONTROLLER_URL") and os.getenv("AGENTTEAMS_PLUGIN_DIR"):
             from hermes_matrix.public_tasks import common, install, task_turn
             from hermes_matrix.prompt_origin import terminal_turn
@@ -521,7 +526,10 @@ class MatrixAdapter(_NativeMatrixAdapter):
                             if public_event:
                                 trace_event("coordination.native_begin", event_id=event.message_id,
                                             coordination_id=public_event.get("id", ""), phase=public_event["kind"])
-                            return await self._process_native_message_background(event, session_key)
+                            result = await self._process_native_message_background(event, session_key)
+                            if phase:
+                                await turn.retry_silent_closure(phase)
+                            return result
                 except BaseException:
                     failed = True
                     raise
@@ -825,12 +833,27 @@ class MatrixAdapter(_NativeMatrixAdapter):
             raise
         if ok and self._client is not None:
             self._wrap_send_message_event()
+            if self._room_context is None and os.getenv("MATRIX_ACCESS_TOKEN"):
+                from hermes_matrix.chat_context import RoomContext
+                context = RoomContext(self)
+                try:
+                    context.listen()
+                except (OSError, ImportError):
+                    logger.warning("Room context service unavailable", exc_info=True)
+                else:
+                    self._room_context = context
             if getattr(self, "_shared_sync", None) is None:
                 await self._recover_tasks()
                 await self._report_connected()
         else:
             trace_event("startup.failed", stage="matrix.connect", error="Native Matrix adapter did not connect")
         return ok
+
+    async def disconnect(self):
+        if self._room_context:
+            await self._room_context.close()
+            self._room_context = None
+        return await super().disconnect()
 
     async def _report_connected(self):
         trace_event("runtime.ready", evidence="native_matrix_connect")

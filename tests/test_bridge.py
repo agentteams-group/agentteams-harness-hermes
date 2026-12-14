@@ -242,3 +242,13 @@ def test_bridge_enables_agentteams_matrix_plugin() -> None:
 
     assert config["plugins"]["enabled"] == ["other-plugin", "platforms/matrix"]
     assert config["plugins"]["disabled"] == ["legacy-plugin"]
+
+
+def test_gpt_tool_transport_respects_explicit_mode(monkeypatch):
+    monkeypatch.delenv("HERMES_API_MODE", raising=False)
+    config = _make_openclaw_cfg(vision=False)
+    config["agents"]["defaults"]["model"]["primary"] = "gw/gpt-6.3-astra"
+    config["models"]["providers"]["gw"]["models"][0]["id"] = "gpt-6.3-astra"
+    assert _bridge_and_read(config)["model"]["provider"] == "custom:agentteams-gateway"
+    monkeypatch.setenv("HERMES_API_MODE", "chat_completions")
+    assert _bridge_and_read(config)["model"]["provider"] == "custom"

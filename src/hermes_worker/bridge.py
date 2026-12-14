@@ -510,7 +510,8 @@ def bridge_openclaw_to_hermes(
     if model_block:
         # Named custom providers preserve an explicit transport for non-OpenAI
         # gateways; the SDK's bare "custom" route infers its transport instead.
-        if os.getenv("HERMES_API_MODE") == "codex_responses":
+        default_mode = "codex_responses" if model_block["default"].rsplit("/", 1)[-1].lower().startswith("gpt-") else ""
+        if os.getenv("HERMES_API_MODE", default_mode) == "codex_responses":
             existing_yaml.setdefault("providers", {})["agentteams-gateway"] = {
                 "api": model_block.get("base_url", ""),
                 "transport": "codex_responses",

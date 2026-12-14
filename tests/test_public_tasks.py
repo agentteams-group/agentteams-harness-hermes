@@ -154,3 +154,37 @@ def test_ordinary_followup_keeps_transport_room_for_task_continuation(modules):
     with public_tasks.task_turn(event()) as turn:
         assert turn.context["sourceRoom"] == "!room:test"
         assert "execution" not in turn.context
+
+
+def test_creation_prompt_exposes_only_selectable_current_sources(modules, monkeypatch):
+    monkeypatch.setenv("AGENTTEAMS_AGENT_ROLE", "team_leader")
+    message = event()
+    with public_tasks.task_turn(message) as turn:
+        assert "Omit inputId and relatedInputIds" in turn.prompt()
+        assert "[Task input references]" not in turn.prompt()
+    message._agentteams_input_ids = ["$one", "$two"]
+    with public_tasks.task_turn(message) as turn:
+        refs = json.loads(turn.prompt().split("[Task input references]\n")[1].splitlines()[0])
+        assert [item["eventId"] for item in refs] == ["$one", "$two"]
+        assert all(set(item) == {"inputId", "eventId"} for item in refs)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind,answer,receipt,retry", [
+    ("main_task_ready", " NO_REPLY\n", False, True), ("main_task_ready", "", False, True),
+    ("main_task_ready", "NO_REPLY", True, False), ("main_task_ready", "report", False, False),
+    ("task_submitted", "NO_REPLY", False, False), ("handoff", "NO_REPLY", False, False),
+])
+async def test_retry_only_silent_unsettled_closure(modules, kind, answer, receipt, retry):
+    from unittest.mock import AsyncMock
+    notice = event("$original")
+    notice._task_protocol_meta = {"teamharness_coordination": {"id": "a" * 32, "kind": kind}}
+    phase = SimpleNamespace(notify=AsyncMock())
+    with public_tasks.task_turn(notice) as turn:
+        turn.phase_complete = receipt
+        turn.record_response({"final_response": answer, "completed": True})
+        await turn.retry_silent_closure(phase)
+        if retry:
+            phase.notify.assert_awaited_once_with("a" * 32, "$original", "retry")
+        else:
+            phase.notify.assert_not_awaited()

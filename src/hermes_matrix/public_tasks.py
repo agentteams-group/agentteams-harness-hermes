@@ -110,9 +110,21 @@ class TaskTurn:
         self.progress, self.previous_callbacks = progress, {}
         self.receipts = {}
         self.phase_complete = False
+        self.silent_closure = False
         self.display_text = "NO_REPLY"
         self.model_input_ids = []
         self.workspace_prompt = None
+
+    def record_response(self, result):
+        event = self.meta.get("teamharness_coordination") or {}
+        # Only a completed model answer can request another lifecycle admission.
+        self.silent_closure = (event.get("kind") == "main_task_ready" and not self.phase_complete
+            and result.get("completed") is True and not result.get("failed")
+            and isinstance(result.get("final_response"), str) and result["final_response"].strip() in {"", "NO_REPLY"})
+
+    async def retry_silent_closure(self, phase):
+        if self.silent_closure and not self.phase_complete:
+            await phase.notify(self.meta["teamharness_coordination"]["id"], self.event.message_id, "retry")
 
     def task_journal(self, action, **fields):
         identity = getattr(self.event, "_agentteams_recovery", None)
@@ -231,7 +243,16 @@ class TaskTurn:
 
     def prompt(self):
         path = Path(os.environ["AGENTTEAMS_PLUGIN_DIR"]) / "skills/team/task-management/SKILL.md"
-        pieces = [path.read_text(), "[Task input references]\n" + json.dumps(self.context["sources"])]
+        pieces = [path.read_text()]
+        sources = self.context["sources"]
+        if sources and self.context["role"] in {"manager", "leader", "team_leader"}:
+            if len(sources) == 1:
+                pieces.append("For task create, the framework binds this message automatically. "
+                              "Omit inputId and relatedInputIds. Never reuse earlier turns' references.")
+            else:
+                refs = [{key: source[key] for key in ("inputId", "eventId")} for source in sources]
+                pieces.append("For task create choose only from the current inputs. Use relatedInputIds only for amendments.\n"
+                              "[Task input references]\n" + json.dumps(refs))
         if self.context.get("fact"):
             pieces.append(self.context["fact"] + "\n" + json.dumps(
                 common("task_context").model_context(self.context.get("context") or {}), default=str))
@@ -348,7 +369,10 @@ def install():
                 from agentteams_workspace_prompt import workspace_prompt_for_turn, workspace_prompt_record
 
                 turn.workspace_prompt = workspace_prompt_for_turn(workspace_prompt_record())
-            return native_conversation(agent, *args, **kwargs)
+            result = native_conversation(agent, *args, **kwargs)
+            if turn:
+                turn.record_response(result)
+            return result
         except BaseException:
             turn = current_turn.get()
             if turn and turn.progress:
@@ -484,6 +508,8 @@ def install():
     turn_context._maybe_title_session_at_turn_start = task_title
     GatewayTurnMixin._run_agent_notify_long_running = task_heartbeat
     TurnFacadeMixin.run_conversation = task_conversation
+    from hermes_matrix.progress import with_context_progress
+    AIAgent._compress_context = with_context_progress(AIAgent._compress_context)
     AIAgent._build_api_kwargs = wire
     dump_api_request = AIAgent._dump_api_request_debug
 

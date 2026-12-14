@@ -116,3 +116,34 @@ def test_partial_progress_is_visible_before_tool_use_and_finalizes_in_place():
         assert sent[1]['m.relates_to'] == {'rel_type': 'm.replace', 'event_id': '$1'}
         assert sent[1]['m.new_content']['org.agentteams.run']['blocks'][0]['content'] == 'first second'
     asyncio.run(check())
+
+
+def test_automatic_compaction_uses_existing_run_and_hides_summary():
+    from hermes_matrix.progress import current_progress, with_context_progress
+
+    async def check():
+        sent = []
+        async def send(room, content):
+            sent.append(content)
+            return '$progress'
+        event = SimpleNamespace(message_id='$original', text='task', source=SimpleNamespace(chat_id='!room'))
+        display = MatrixProgress(send, event)
+        token = current_progress.set(display)
+        try:
+            @with_context_progress
+            def compact(agent):
+                agent.context_compressor.compression_count += 1
+                return "private"
+            agent = SimpleNamespace(context_compressor=SimpleNamespace(compression_count=0))
+            assert await asyncio.to_thread(compact, agent) == "private"
+            await display.finish()
+        finally:
+            current_progress.reset(token)
+        first, last = [msg.get("m.new_content", msg)["org.agentteams.run"] for msg in sent[:2]]
+        assert first["run_id"] == last["run_id"] == display.run_id
+        start, end = first["blocks"][0], last["blocks"][0]
+        assert start["tool_name"] == "context_compaction"
+        assert start["tool_call_id"] == end["tool_call_id"]
+        assert [start["status"], end["status"]] == ["running", "succeeded"]
+        assert "private" not in str(sent)
+    asyncio.run(check())

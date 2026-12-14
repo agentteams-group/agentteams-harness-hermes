@@ -39,7 +39,7 @@ class HistoryTests(unittest.IsolatedAsyncioTestCase):
         self.adapter._processed_events_set.add("$latest")
         assert await recover_history(self.shared) == {}
         params = self.client.api.request.await_args.kwargs["query_params"]
-        assert params["dir"] == "b" and params["from"] == "history" and int(params["limit"]) == 50
+        assert params["dir"] == "b" and params["from"] == "history" and int(params["limit"]) == 10
         page = self.matrix.backfill.call_args.args[1]
         assert [i["event_id"] for i in page["inputs"]] == ["$latest", "$context", "$anchor"]
         assert [i["intent"] for i in page["inputs"]] == ["message", "context", "message"]
@@ -49,6 +49,16 @@ class HistoryTests(unittest.IsolatedAsyncioTestCase):
         assert self.admitted == []
         assert self.adapter._history.event_ids(self.room) == []
         assert self.adapter._processed_events_set == {"$latest"}
+
+    async def test_backfill_respects_remaining_budget_and_skips_receipt_lookups(self):
+        self.gap["scanned"] = 47
+        receipt = {**self.message("$receipt"), "type": "com.agentteams.session_receipt"}
+        self.page([receipt, self.message("$new")])
+        self.matrix.input = Mock(wraps=self.matrix.input)
+        assert await recover_history(self.shared) == {}
+        assert int(self.client.api.request.await_args.kwargs["query_params"]["limit"]) == 3
+        self.matrix.input.assert_called_once_with(matrix_event_key(self.room, "$new"))
+        assert self.matrix.backfill.call_args.args[1]["scanned"] == 2
 
     async def test_compacted_anchor_keeps_coverage_without_enqueuing_old_message(self):
         anchor = self.message("$anchor")

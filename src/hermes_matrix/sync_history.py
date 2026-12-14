@@ -21,7 +21,10 @@ async def recover_history(sync):
             joined = set(await sync.client.get_joined_rooms())
         if room not in joined or not await sync.adapter._is_allowed_matrix_room_event(room):
             raise RecoveryConflict("History room is outside current membership or policy")
-        page = await sync.client.get_messages(RoomID(room), PaginationDirection.BACKWARD, from_token=token, limit=limit)
+        # Preparing each event involves a Controller lookup. Keep individual pages
+        # within the shared recovery deadline, preserving its total event budget.
+        page = await sync.client.get_messages(RoomID(room), PaginationDirection.BACKWARD,
+                                              from_token=token, limit=min(10, limit))
         if page.start != token:
             raise RecoveryConflict("Matrix history response has a different starting token")
         return page.events, page.end
@@ -36,6 +39,9 @@ async def recover_history(sync):
                 item = await sync.prepare_group(room, native.serialize())
                 if item:
                     inputs.append(item)
+                continue
+            if (event_id != until and native.type not in (EventType.ROOM_MESSAGE, EventType.ROOM_ENCRYPTED)
+                    and str(native.type) != "org.agentteams.coordination"):
                 continue
             saved = await asyncio.to_thread(sync.matrix.input, matrix_event_key(room, event_id))
             if saved and saved["input"].get("content") is not None:
