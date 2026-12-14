@@ -1,4 +1,5 @@
 """Hermes native-binding contract fixtures; not model/E2E certification."""
+import asyncio
 import json
 import os
 from pathlib import Path
@@ -169,13 +170,12 @@ def test_creation_prompt_exposes_only_selectable_current_sources(modules, monkey
         assert all(set(item) == {"inputId", "eventId"} for item in refs)
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("kind,answer,receipt,retry", [
     ("main_task_ready", " NO_REPLY\n", False, True), ("main_task_ready", "", False, True),
     ("main_task_ready", "NO_REPLY", True, False), ("main_task_ready", "report", False, False),
     ("task_submitted", "NO_REPLY", False, False), ("handoff", "NO_REPLY", False, False),
 ])
-async def test_retry_only_silent_unsettled_closure(modules, kind, answer, receipt, retry):
+def test_retry_only_silent_unsettled_closure(modules, kind, answer, receipt, retry):
     from unittest.mock import AsyncMock
     notice = event("$original")
     notice._task_protocol_meta = {"teamharness_coordination": {"id": "a" * 32, "kind": kind}}
@@ -183,7 +183,7 @@ async def test_retry_only_silent_unsettled_closure(modules, kind, answer, receip
     with public_tasks.task_turn(notice) as turn:
         turn.phase_complete = receipt
         turn.record_response({"final_response": answer, "completed": True})
-        await turn.retry_silent_closure(phase)
+        asyncio.run(turn.retry_silent_closure(phase))
         if retry:
             phase.notify.assert_awaited_once_with("a" * 32, "$original", "retry")
         else:
