@@ -64,7 +64,7 @@ class NativePublicTaskSmoke(TestCase):
                 pass
             def do_POST(self):
                 request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-                is_task = any("Task input references" in str(row.get("content", "")) for row in request.get("messages", []))
+                is_task = any(t["function"]["name"] == TASK_TOOL for t in request.get("tools", []))
                 if is_task:
                     requests.append(request)
                 has_result = any(row.get("role") == "tool" and "saved-submission" in str(row.get("content")) for row in request.get("messages", []))
@@ -108,6 +108,7 @@ class NativePublicTaskSmoke(TestCase):
         self.assertFalse(result["interrupted"])
         self.assertEqual(len(requests), 2 if getattr(self, "invalid_first", False) else 1)
         self.assertIn(TASK_TOOL, [tool["function"]["name"] for tool in requests[0]["tools"]])
+        self.assertNotIn("[Task input references]", json.dumps(requests[0]["messages"]))
         self.assertTrue(any(row.get("role") == "system" and "Delivery and acceptance are not yet confirmed" in str(row.get("content"))
                             for row in self.db.get_messages(agent.session_id)))
         self.assertTrue(any(row.get("role") == "tool" and "saved-submission" in str(row.get("content"))
@@ -144,7 +145,7 @@ class NativePublicTaskSmoke(TestCase):
 
             def do_POST(self):
                 request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-                if any("Task input references" in str(row.get("content")) for row in request.get("messages", [])):
+                if any("Reply normally." in str(row.get("content")) for row in request.get("messages", [])):
                     requests.append(request)
                 if request.get("stream"):
                     chunks = [{"id": "fixture", "object": "chat.completion.chunk", "created": 1,
