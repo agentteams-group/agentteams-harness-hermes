@@ -314,17 +314,20 @@ class MatrixAdapter(_NativeMatrixAdapter):
         recovery = Recovery(device_delivery=True)
         task_id, team = identity["task_id"], identity["team_id"]
         from task_recovery import RecoveryConflict
-        current = await asyncio.to_thread(recovery.current, task_id, team)
-        if not self._owns_recovery(current, identity, recovery.process, delivery=True):
-            raise RecoveryConflict("Native Task final callback was replaced or cancelled")
-        saved, text_content = await asyncio.to_thread(recovery.prepare_reply, task_id, team, text_content)
-        cp = saved["execution"]["checkpoint"]
-        if cp.get("delivery") == "delivered":
-            record_delivery(types.SimpleNamespace(success=True, message_id=cp["reply_event"]))
-            return
-        from hermes_matrix.saved_reply import task_reply
-        result = await task_reply(self, recovery, task_id, team, event.source.chat_id, saved, text_content)
-        saved = await asyncio.to_thread(recovery.delivered, task_id, team, str(result))
+        # The recovery scan can deliver the same saved reply. Serialize the
+        # ownership check, Matrix send and checkpoint acknowledgement with it.
+        async with self._task_recovery_lock:
+            current = await asyncio.to_thread(recovery.current, task_id, team)
+            if not self._owns_recovery(current, identity, recovery.process, delivery=True):
+                raise RecoveryConflict("Native Task final callback was replaced or cancelled")
+            saved, text_content = await asyncio.to_thread(recovery.prepare_reply, task_id, team, text_content)
+            cp = saved["execution"]["checkpoint"]
+            if cp.get("delivery") == "delivered":
+                record_delivery(types.SimpleNamespace(success=True, message_id=cp["reply_event"]))
+                return
+            from hermes_matrix.saved_reply import task_reply
+            result = await task_reply(self, recovery, task_id, team, event.source.chat_id, saved, text_content)
+            saved = await asyncio.to_thread(recovery.delivered, task_id, team, str(result))
         record_delivery(types.SimpleNamespace(success=True, message_id=str(result)))
         # The pinned SDK persists its final transcript before this send hook.
         await self._remember_task_session(recovery, identity, saved, session_key)

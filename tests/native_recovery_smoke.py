@@ -128,11 +128,16 @@ async def check(workspace):
         db.append_message(first_session, "assistant", "Native final answer")
         recovery.prepare_reply.return_value = ({"execution": dict(task["execution"], checkpoint=cp)}, "Saved authoritative answer")
         def delivered(*args):
+            assert adapter._task_recovery_lock.locked()
             cp.update(delivery="delivered", reply_event="$sent")
             return {"task": {"status": "in_progress"}, "execution": {"checkpoint": cp}}
         recovery.delivered.side_effect = delivered
         recorded = Mock()
-        await adapter._send_final_text(event, key, "Final answer", {}, False, 0, recorded)
+        async with adapter._task_recovery_lock:
+            final = asyncio.create_task(adapter._send_final_text(event, key, "Final answer", {}, False, 0, recorded))
+            await asyncio.sleep(0)
+            recovery.prepare_reply.assert_not_called()
+        await final
         assert adapter._client.send_message_event.call_args.args[2]["body"] == "Saved authoritative answer"
         assert adapter._client.send_message_event.call_args.kwargs["txn_id"] == "stable-reply"
         assert recorded.call_args.args[0].success is True
