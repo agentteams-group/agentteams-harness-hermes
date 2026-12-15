@@ -195,6 +195,12 @@ async def check(workspace):
         await adapter._recover_tasks()
         assert len(observed) == before
         runner._is_session_running.return_value = False
+        # Recovery without a source and the later Leader notification can
+        # resolve different session keys, but share a single room input route.
+        adapter._task_runs[task["room_id"]] = {"session_key": "other-sender"}
+        await adapter._recover_tasks("stable-task", source_event=assignment)
+        assert len(observed) == before
+        adapter._task_runs.clear()
         await adapter._recover_tasks("stable-task", source_event=assignment)
         await adapter._recover_tasks()
         assert len(observed) == before + 1

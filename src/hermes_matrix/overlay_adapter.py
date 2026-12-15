@@ -221,9 +221,10 @@ class MatrixAdapter(_NativeMatrixAdapter):
             event._agentteams_recovery = {"task_id": task_id, "team_id": team,
                 **{key: task["execution"][key] for key in ("generation", "instance_id", "process_id")}}
             session_key = runner._session_key_for_source(event.source)
-            if runner._is_session_running(session_key) or session_key in self._active_sessions:
+            if room in self._task_runs or runner._is_session_running(session_key) or session_key in self._active_sessions:
                 # Leave the durable assignment unadmitted for the next sync.
-                # Raising here blocks controls for the turn occupying this room.
+                # A recovered turn and a Leader notification may have different
+                # session keys but share the room's single Task input route.
                 continue
             current = await asyncio.to_thread(store.lookup_by_session_key, session_key)
             reuse = bool(cached and current and current.session_id == cached.session_id)
