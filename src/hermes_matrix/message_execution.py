@@ -172,6 +172,13 @@ class PendingInputs:
                     if key in self.running or (room in busy and view["recovery"] == "resume"):
                         busy.add(room)
                         continue
+                    if view["recovery"] == "resume" and not is_leader_intake(entry) and not entry.get("promoted_for"):
+                        # A Task steer owns its durable claim. Polling a pending
+                        # ticket must not spend ordinary message retries.
+                        from hermes_matrix.task_inputs import steer
+                        if await steer(self.adapter, entry) is not None:
+                            busy.add(room)
+                            continue
                     claimed = await asyncio.to_thread(self.matrix.message_claim, key)
                     mode = claimed["recovery"]
                     if mode == "deliver":
@@ -291,9 +298,6 @@ class PendingInputs:
         if leader_intake:
             native_event.text = triage_prompt(room, event_id, native_event.text)
             native_event._agentteams_leader_intake = True
-        from hermes_matrix.task_inputs import steer
-        if not leader_intake and not entry.get("promoted_for") and await steer(self.adapter, entry) is not None:
-            return
         session_key = runner._session_key_for_source(native_event.source)
         if runner._is_session_running(session_key) or session_key in self.adapter._active_sessions:
             return

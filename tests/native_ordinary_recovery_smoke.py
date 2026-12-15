@@ -34,6 +34,18 @@ class OrdinaryTests(unittest.IsolatedAsyncioTestCase):
             _is_sender_authorized=Mock(return_value=True), _is_system_or_bridge_sender=Mock(return_value=False), _ignored_user_patterns=[],
             handle_message=AsyncMock())
         self.ordinary = PendingInputs(self.adapter, self.matrix)
+        self.adapter._task_runs = {}
+
+    async def test_pending_task_steer_does_not_spend_ordinary_attempts(self):
+        self.matrix.message.return_value = {**self.saved, "recovery": "resume"}
+        with patch("hermes_matrix.task_inputs.steer", new=AsyncMock(side_effect=[False, True, True, True])) as steer:
+            for _ in range(4):
+                await self.ordinary.drain()
+            self.matrix.message_claim.assert_not_called()
+            self.client.send_message_event.assert_not_awaited()
+            assert steer.await_count == 4
+        await self.ordinary.drain()
+        self.matrix.message_claim.assert_called_once_with(self.key)
 
     async def test_restart_retries_same_saved_bytes_and_txn_without_inference(self):
         await self.ordinary.drain()

@@ -36,7 +36,7 @@ def test_fenced_input_does_not_block_the_next_message_in_the_room():
     claimed = {"recovery": "resume"}
     matrix.message_claim.side_effect = [{"recovery": "verify"}, claimed]
     client = SimpleNamespace(get_joined_rooms=AsyncMock(return_value=["!room:test"]))
-    inputs = PendingInputs(SimpleNamespace(_client=client), matrix)
+    inputs = PendingInputs(SimpleNamespace(_client=client, _task_runs={}), matrix)
     inputs.permitted = AsyncMock(return_value=True)
     inputs.resume = AsyncMock()
 
