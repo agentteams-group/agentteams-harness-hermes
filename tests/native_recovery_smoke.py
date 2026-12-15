@@ -187,7 +187,17 @@ async def check(workspace):
         assert len(observed) == before
         task["status"] = "in_progress"
         task["execution"]["generation"] += 1
-        await adapter._recover_tasks("stable-task", source_event=SimpleNamespace(event_id="$assignment", sender="@leader:test", room_id=task["room_id"]))
+        assignment = SimpleNamespace(event_id="$assignment", sender="@leader:test", room_id=task["room_id"])
+        # A queued sibling must not abort Matrix sync while the first turn
+        # is waiting for a directed supplement in this room.
+        runner._is_session_running.return_value = True
+        await adapter._recover_tasks("stable-task", source_event=assignment)
+        await adapter._recover_tasks()
+        assert len(observed) == before
+        runner._is_session_running.return_value = False
+        await adapter._recover_tasks("stable-task", source_event=assignment)
+        await adapter._recover_tasks()
+        assert len(observed) == before + 1
         event = observed[-1]
         assert event.message_id == "$assignment" and event.source.user_id == "@leader:test"
         key = adapter._event_session_key(event)

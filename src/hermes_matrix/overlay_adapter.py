@@ -222,7 +222,9 @@ class MatrixAdapter(_NativeMatrixAdapter):
                 **{key: task["execution"][key] for key in ("generation", "instance_id", "process_id")}}
             session_key = runner._session_key_for_source(event.source)
             if runner._is_session_running(session_key) or session_key in self._active_sessions:
-                raise RuntimeError("native Hermes session is busy; Task recovery must wait")
+                # Leave the durable assignment unadmitted for the next sync.
+                # Raising here blocks controls for the turn occupying this room.
+                continue
             current = await asyncio.to_thread(store.lookup_by_session_key, session_key)
             reuse = bool(cached and current and current.session_id == cached.session_id)
             # The SDK also checks its own expiration and persisted session row.
