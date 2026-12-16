@@ -112,3 +112,20 @@ def test_retained_direct_control_only_reaches_its_original_run(monkeypatch, acti
         assert inputs.running == ({"control-key"} if action == "stop" else set())
 
     asyncio.run(run())
+
+
+def test_busy_message_and_committed_notification_need_no_membership_or_recovery_lookup():
+    matrix = Mock()
+    matrix.load.return_value = {"state": {"pending": ["notice", "active"]}}
+    matrix.input.side_effect = [
+        {"intent": "task_notification", "native_commit": {"ref": "receipt"}, "room_id": "!r"},
+        {"intent": "message", "room_id": "!r", "input": {"sender": "@u", "content": {}}},
+    ]
+    client = SimpleNamespace(get_joined_rooms=AsyncMock(return_value=["!r"]))
+    inputs = PendingInputs(SimpleNamespace(_client=client), matrix)
+    inputs.running.add("active")
+    inputs.permitted = AsyncMock(return_value=True)
+    asyncio.run(inputs.drain())
+    client.get_joined_rooms.assert_not_awaited()
+    matrix.message.assert_not_called()
+    matrix.message_recovery_failed.assert_not_called()

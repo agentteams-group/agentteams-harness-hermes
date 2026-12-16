@@ -172,14 +172,18 @@ class PendingInputs:
                     continue
                 if entry["intent"] not in {"message", "task_notification"}:
                     continue
+                if entry["intent"] == "task_notification" and entry.get("native_commit"):
+                    continue
+                if key in self.running:
+                    busy.add(room)
+                    continue
                 try:
                     if joined is None:
                         joined = set(await self.adapter._client.get_joined_rooms())
                     if room not in joined:
                         continue
                     if entry["intent"] == "task_notification":
-                        if (not entry.get("native_commit")
-                                and (not history_blocking(snapshot, room, entry)
+                        if ((not history_blocking(snapshot, room, entry)
                                      or not await asyncio.to_thread(requires_room_history, entry, str(self.adapter._user_id)))
                                 and await self.adapter._is_allowed_matrix_room_event(room)):
                             await self.resume_assignment(entry)
@@ -192,8 +196,7 @@ class PendingInputs:
                     view = await asyncio.to_thread(self.matrix.message, key)
                     if view["recovery"] == "backfill":
                         continue
-                    if key in self.running or (room in busy and view["recovery"] == "resume"):
-                        busy.add(room)
+                    if room in busy and view["recovery"] == "resume":
                         continue
                     if view["recovery"] == "resume" and not is_leader_intake(entry) and not entry.get("promoted_for"):
                         # A Task steer owns its durable claim. Polling a pending
