@@ -6,7 +6,7 @@ import logging
 import threading
 import time
 
-from run_progress import progress_value as bounded
+from run_progress import progress_text, progress_value as bounded
 
 current_progress = ContextVar('agentteams_matrix_progress', default=None)
 logger = logging.getLogger(__name__)
@@ -116,6 +116,12 @@ class MatrixProgress:
         from agent.display import _detect_tool_failure
         block = {'type': 'tool_call', 'tool_name': name, 'tool_call_id': identity,
                  'arguments': bounded(arguments or {}), 'status': 'running'}
+        if name == 'delegate_task' and isinstance(arguments, dict):
+            tasks = arguments.get('tasks')
+            tasks = tasks if isinstance(tasks, list) and tasks else [arguments]
+            goals = [progress_text(task['goal']).strip().split('\n', 1)[0][:80] for task in tasks[:4]
+                     if isinstance(task, dict) and isinstance(task.get('goal'), str) and task['goal'].strip()]
+            block.update(subagent_action='spawn_agent', subagent_target='、'.join(goals))
         if finished:
             failed, _ = _detect_tool_failure(name, result)
             block.update(status='failed' if failed else 'succeeded', result=bounded(result), finished_at=int(time.time() * 1000))

@@ -5,6 +5,20 @@ from unittest.mock import AsyncMock, patch
 
 from hermes_matrix.progress import MatrixProgress
 
+def test_delegate_progress_shows_the_declared_child_goals():
+    if importlib.util.find_spec('agent') is None:
+        import pytest
+        pytest.skip('Requires the installed Hermes SDK')
+
+    async def check():
+        send = AsyncMock(return_value='$tool')
+        display = MatrixProgress(send, SimpleNamespace(message_id='$source', source=SimpleNamespace(chat_id='!task')))
+        await display.tool('child', 'delegate_task', {'tasks': [{'goal': '扫描目录'}, {'goal': '检查测试\n附加说明'}]})
+        block = send.await_args.args[1]['org.agentteams.run']['blocks'][0]
+        assert block['subagent_action'] == 'spawn_agent'
+        assert block['subagent_target'] == '扫描目录、检查测试'
+    asyncio.run(check())
+
 
 def test_accepted_supplement_keeps_an_in_flight_tool_in_the_original_segment():
     async def check():
