@@ -18,6 +18,7 @@ Bootstrap flow (mirrors copaw_worker.worker.Worker):
 from __future__ import annotations
 
 import asyncio
+import importlib
 import json
 import logging
 import os
@@ -196,6 +197,9 @@ class Worker:
         from gateway.config import load_gateway_config
         from gateway.run import start_gateway
 
+        # Hermes lazily imports the OpenAI-compatible client on the first
+        # turn. Load only the SDK here, after telemetry and env setup.
+        await asyncio.to_thread(importlib.import_module, "openai")
         gw_config = load_gateway_config()
         console.print(
             f"[bold green]Starting hermes gateway "

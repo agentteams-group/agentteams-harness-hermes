@@ -240,6 +240,9 @@ COPY --from=teamharness_trace task_trace.py /opt/agentteams/scripts/lib/telemetr
 RUN /opt/venv/hermes/bin/pip install --index-url "${PIP_INDEX_URL}" \
     -r /opt/agentteams/scripts/lib/telemetry/requirements.txt
 
+# Populate the model SDK bytecode cache once, before any Worker starts.
+RUN /opt/venv/hermes/bin/python -c 'from openai import OpenAI'
+
 # mc wrapper: auto-refreshes STS credentials before every mc invocation
 # (no-op in local mode).
 RUN chmod +x /opt/agentteams/scripts/lib/mc-wrapper.sh && \
