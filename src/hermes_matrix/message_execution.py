@@ -123,9 +123,11 @@ class PendingInputs:
             joined = None
             busy = set()
             history = {}
-            for key in snapshot["state"]["pending"]:
+            keys = snapshot["state"]["pending"]
+            cached = await asyncio.to_thread(self.matrix.read_batch, keys) if snapshot.get("input_batch") is True else {}
+            for key in keys:
                 try:
-                    entry = await asyncio.to_thread(self.matrix.input, key)
+                    entry = cached[key] if key in cached else await asyncio.to_thread(self.matrix.input, key)
                     if entry is None:
                         raise RecoveryConflict("Pending Matrix input disappeared")
                 except Exception as exc:

@@ -24,13 +24,20 @@ async def recover_history(sync):
         # Preparing each event involves a Controller lookup. Keep individual pages
         # within the shared recovery deadline, preserving its total event budget.
         page = await sync.client.get_messages(RoomID(room), PaginationDirection.BACKWARD,
-                                              from_token=token, limit=min(10, limit))
+                                              from_token=token, limit=min(10, limit),
+                                              filter_json={"not_types": ["com.agentteams.session_receipt"]})
         if page.start != token:
             raise RecoveryConflict("Matrix history response has a different starting token")
         return page.events, page.end
 
     async def prepare(room, events, until):
         inputs = []
+        cached = {}
+        if getattr(sync.matrix, "batch_enabled", False) is True:
+            keys = [matrix_event_key(room, str(e.event_id)) for e in events
+                    if e.type in (EventType.ROOM_MESSAGE, EventType.ROOM_ENCRYPTED)
+                    or str(e.type) == "org.agentteams.coordination" or str(e.event_id) == until]
+            cached = await asyncio.to_thread(sync.matrix.read_batch, keys)
         for native in events:
             if str(native.room_id) != room:
                 raise RecoveryConflict("Matrix history response changed rooms")
@@ -43,7 +50,8 @@ async def recover_history(sync):
             if (event_id != until and native.type not in (EventType.ROOM_MESSAGE, EventType.ROOM_ENCRYPTED)
                     and str(native.type) != "org.agentteams.coordination"):
                 continue
-            saved = await asyncio.to_thread(sync.matrix.input, matrix_event_key(room, event_id))
+            key = matrix_event_key(room, event_id)
+            saved = cached[key] if key in cached else await asyncio.to_thread(sync.matrix.input, key)
             if saved and saved["input"].get("content") is not None:
                 inputs.append(replay_input(saved, room, native))
                 if event_id == until:
@@ -66,7 +74,7 @@ async def recover_history(sync):
                 if event_id == until:
                     break
                 continue
-            item = await classify(sync.adapter, native)
+            item = await classify(sync.adapter, native, cached)
             if item:
                 inputs.append(item)
         return inputs
@@ -74,7 +82,7 @@ async def recover_history(sync):
     return await backfill_round(sync.matrix, fetch, prepare)
 
 
-async def classify(adapter, event):
+async def classify(adapter, event, cached=None):
     # The native deduplicator is an in-memory delivery cache. History admission
     # has its own immutable event identity and must not alter live delivery.
     policy = copy(adapter)
@@ -86,7 +94,7 @@ async def classify(adapter, event):
         # Looking up old input must not mark the Worker as having replied.
         pass
     policy._threads.mark_async = keep_participation
-    admission = Admission()
+    admission = Admission(cached)
     scope = _admission.set(admission)
     try:
         task = asyncio.create_task(policy._on_room_message(event))

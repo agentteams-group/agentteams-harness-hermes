@@ -1,6 +1,7 @@
 """Pinned Hermes/mautrix history decoding and policy with fixture HTTP and authority."""
 import asyncio
 import copy
+import json
 from types import SimpleNamespace
 import unittest
 from unittest.mock import AsyncMock, Mock, patch
@@ -40,6 +41,7 @@ class HistoryTests(unittest.IsolatedAsyncioTestCase):
         assert await recover_history(self.shared) == {}
         params = self.client.api.request.await_args.kwargs["query_params"]
         assert params["dir"] == "b" and params["from"] == "history" and int(params["limit"]) == 10
+        assert json.loads(params["filter"])["not_types"] == ["com.agentteams.session_receipt"]
         page = self.matrix.backfill.call_args.args[1]
         assert [i["event_id"] for i in page["inputs"]] == ["$latest", "$context", "$anchor"]
         assert [i["intent"] for i in page["inputs"]] == ["message", "context", "message"]

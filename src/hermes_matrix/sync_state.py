@@ -25,13 +25,17 @@ logger = logging.getLogger(__name__)
 class Admission:
     """The native policy pauses at its existing acceptance point until the batch commits."""
 
-    def __init__(self):
+    def __init__(self, cached=None):
+        self.cached = cached
         self.ready = asyncio.Event()
         self.release = asyncio.Event()
         self.item = self.error = None
 
     async def retain(self, matrix, room, event_id, source, intent, task_id, *, leader_intake=False):
-        self.item = await asyncio.to_thread(matrix.prepare_input, room, event_id, source, intent, task_id=task_id, **({"leader_intake": True} if leader_intake else {}))
+        options = {"leader_intake": True} if leader_intake else {}
+        if self.cached:
+            options["cached"] = self.cached
+        self.item = await asyncio.to_thread(matrix.prepare_input, room, event_id, source, intent, task_id=task_id, **options)
         self.ready.set()
         await self.release.wait()
         return matrix_event_key(room, event_id)
@@ -174,6 +178,11 @@ class NativeSync:
                     continue
                 timeline = entry["timeline"]
                 inputs = []
+                cached = {}
+                if snapshot.get("input_batch") is True:
+                    keys = [matrix_event_key(room, raw["event_id"]) for raw in timeline.get("events", [])
+                            if raw.get("type") in {"m.room.message", "m.room.encrypted", "org.agentteams.coordination"}]
+                    cached = await asyncio.to_thread(self.matrix.read_batch, keys)
                 for raw in timeline.get("events", []):
                     if raw.get("type") == GROUP_CONTROL_EVENT:
                         item = await self.prepare_group(room, raw)
@@ -189,13 +198,13 @@ class NativeSync:
                         deferred.append((event, source))
                         continue
                     key = matrix_event_key(room, str(event.event_id))
-                    prior = await asyncio.to_thread(self.matrix.input, key)
+                    prior = cached[key] if key in cached else await asyncio.to_thread(self.matrix.input, key)
                     if prior and (key in snapshot["state"]["pending"] or prior.get("execution") or prior.get("native_commit") or prior.get("retired_content_sha256")):
                         # Already indexed work is recovered from shared state. A
                         # put-before-CAS orphan alone is not evidence of admission.
                         inputs.append(replay_input(prior, room, event))
                         continue
-                    admission = Admission()
+                    admission = Admission(cached)
                     scope = _admission.set(admission)
                     try:
                         tasks = ([asyncio.create_task(self.adapter._on_room_message(event))] if control
