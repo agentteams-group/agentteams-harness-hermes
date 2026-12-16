@@ -293,7 +293,21 @@ class MatrixAdapter(_NativeMatrixAdapter):
                                is_ephemeral_response, ephemeral_ttl, record_delivery):
         if (_coordination_turn.get() == "main_task_ready" and text_content.strip() in {"", "NO_REPLY"}):
             return
+        from hermes_matrix.progress import current_progress
+        display = current_progress.get()
         ordinary = getattr(event, "_agentteams_message", None)
+        identity = getattr(event, "_agentteams_recovery", None)
+
+        def delivered(result):
+            record_delivery(result)
+            if not result.success or not result.message_id:
+                return
+            if display and text_content.strip() not in {"", "NO_REPLY"}:
+                display.replied = True
+            if (not ordinary and not identity and os.getenv("AGENTTEAMS_AGENT_ROLE") == "manager"
+                    and self._session_receipts and event.message_id):
+                self._session_receipts.enqueue(event.source.chat_id, event.message_id, "completed")
+
         if ordinary:
             if ordinary.group_stopping:
                 return
@@ -301,18 +315,11 @@ class MatrixAdapter(_NativeMatrixAdapter):
             text_content = public_reply(text_content, getattr(event, "_agentteams_leader_intake", False))
             saved = await asyncio.to_thread(ordinary.matrix.message_save_reply, ordinary.identity, text_content)
             reply_id = await self._pending_matrix.deliver(saved)
-            record_delivery(types.SimpleNamespace(success=True, message_id=reply_id))
+            delivered(types.SimpleNamespace(success=True, message_id=reply_id))
             return
-        identity = getattr(event, "_agentteams_recovery", None)
         if identity and getattr(event, "_agentteams_operator_stop", False):
             return
         if not identity:
-            delivered = record_delivery
-            if os.getenv("AGENTTEAMS_AGENT_ROLE") == "manager" and self._session_receipts:
-                def delivered(result):
-                    record_delivery(result)
-                    if result.success and result.message_id and event.message_id:
-                        self._session_receipts.enqueue(event.source.chat_id, event.message_id, "completed")
             return await super()._send_final_text(event, session_key, text_content, metadata,
                 is_ephemeral_response, ephemeral_ttl, delivered)
         from task_recovery import Recovery
@@ -328,12 +335,12 @@ class MatrixAdapter(_NativeMatrixAdapter):
             saved, text_content = await asyncio.to_thread(recovery.prepare_reply, task_id, team, text_content)
             cp = saved["execution"]["checkpoint"]
             if cp.get("delivery") == "delivered":
-                record_delivery(types.SimpleNamespace(success=True, message_id=cp["reply_event"]))
+                delivered(types.SimpleNamespace(success=True, message_id=cp["reply_event"]))
                 return
             from hermes_matrix.saved_reply import task_reply
             result = await task_reply(self, recovery, task_id, team, event.source.chat_id, saved, text_content)
             saved = await asyncio.to_thread(recovery.delivered, task_id, team, str(result))
-        record_delivery(types.SimpleNamespace(success=True, message_id=str(result)))
+        delivered(types.SimpleNamespace(success=True, message_id=str(result)))
         # The pinned SDK persists its final transcript before this send hook.
         await self._remember_task_session(recovery, identity, saved, session_key)
 
@@ -519,8 +526,7 @@ class MatrixAdapter(_NativeMatrixAdapter):
                 quiet = getattr(event, "_agentteams_leader_intake", False) or (public_event or {}).get("kind") == "assistant_digest"
                 display = None if quiet else MatrixProgress(self._send_room_message, event)
                 display_token = current_progress.set(display)
-                failed = False
-                turn = None
+                failed = cancelled = False
                 try:
                     origin = getattr(event, "_agentteams_prompt_origin", "")
                     async with terminal_turn(origin):
@@ -532,13 +538,18 @@ class MatrixAdapter(_NativeMatrixAdapter):
                             if phase:
                                 await turn.retry_silent_closure(phase)
                             return result
+                except asyncio.CancelledError:
+                    cancelled = True
+                    raise
                 except BaseException:
                     failed = True
                     raise
                 finally:
                     try:
                         if display:
-                            await display.finish(failed=failed, phase_complete=bool(turn and turn.phase_complete))
+                            ordinary = getattr(event, '_agentteams_message', None)
+                            stopped = getattr(event, '_agentteams_operator_stop', False) or getattr(ordinary, 'group_stopping', False)
+                            await display.finish(failed=failed, cancelled=cancelled or stopped)
                     except Exception:
                         logger.exception('Matrix native progress delivery failed')
                     finally:

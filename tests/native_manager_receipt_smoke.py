@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock, Mock, patch
 
 from agentteams_receipts import Receipts
 from hermes_matrix.overlay_adapter import MatrixAdapter
+from hermes_matrix.progress import MatrixProgress, current_progress
 
 
 async def check():
@@ -15,15 +16,23 @@ async def check():
         adapter._session_receipts = Receipts(Path(directory))
         event = SimpleNamespace(source=SimpleNamespace(chat_id="!dm:test"), message_id="$source")
         row = Mock()
+        send = AsyncMock(return_value="$end")
+        display = MatrixProgress(send, event)
+        token = current_progress.set(display)
         with patch.object(adapter, "send_final_ledgered", new=AsyncMock(side_effect=[
             (SimpleNamespace(success=False, message_id=None), adapter),
             (SimpleNamespace(success=True, message_id="$final"), adapter),
         ])):
             await adapter._send_final_text(event, "key", "final", {}, False, 0, row)
+            assert not display.replied
             unacked = Mock()
             adapter._session_receipts.flush(unacked)
             unacked.assert_not_called()
             await adapter._send_final_text(event, "key", "final", {}, False, 0, row)
+        current_progress.reset(token)
+        await display.finish()
+        assert send.call_args.args[1]["org.agentteams.run"]["blocks"] == [
+            {"type": "end", "kind": "completed", "title": "已完成"}]
         request = Mock(return_value={"event_id": "$receipt"})
         adapter._session_receipts.flush(request)
         assert request.call_args.args[2]["status"] == "completed"

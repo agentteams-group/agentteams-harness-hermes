@@ -53,6 +53,7 @@ class MatrixProgress:
         self.pending, self.calls, self.reasoning_text = [], {}, ''
         self.reasoning_step, self.last_preview = 0, None
         self.failed = False
+        self.replied = False
         self.request = getattr(event, 'text', '') or ''
         self.supplement_id = None
         self.supplements = set()
@@ -138,10 +139,17 @@ class MatrixProgress:
             self.calls.setdefault(key, {'event_id': event_id, 'started_at': block.get('started_at'), 'segment': segment})
             self.calls[key]['status'] = block.get('status')
 
-    async def finish(self, *, failed=False, phase_complete=False):
+    async def finish(self, *, failed=False, cancelled=False):
         failed = failed or self.failed
         self.finish_reasoning()
         for future in self.pending:
             await asyncio.wrap_future(future)
-        await self.publish('ending', {'type': 'error', 'kind': 'failed' if failed else 'quiet',
-                                     'title': '执行失败' if failed else '已处理'}, segment=self.supplement_id)
+        if cancelled:
+            kind, title = 'cancelled', '已停止'
+        elif failed:
+            kind, title = 'failed', '执行失败'
+        elif self.replied:
+            kind, title = 'completed', '已完成'
+        else:
+            kind, title = 'quiet', '已处理'
+        await self.publish('ending', {'type': 'end', 'kind': kind, 'title': title}, segment=self.supplement_id)

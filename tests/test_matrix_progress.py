@@ -43,6 +43,52 @@ def test_native_failure_survives_gateway_error_handling():
     asyncio.run(check())
 
 
+def test_end_differentiates_reply_silence_stop_and_failure():
+    async def check():
+        for replied, cancelled, failed, expected in [
+            (True, False, False, 'completed'), (False, False, False, 'quiet'),
+            (True, True, False, 'cancelled'), (True, False, True, 'failed'),
+        ]:
+            send = AsyncMock(return_value='$end')
+            display = MatrixProgress(send, SimpleNamespace(message_id='$source', source=SimpleNamespace(chat_id='!task')))
+            display.replied = replied
+            await display.finish(failed=failed, cancelled=cancelled)
+            content = send.call_args.args[1]
+            assert content['org.agentteams.progress_only'] is True
+            block, = content['org.agentteams.run']['blocks']
+            assert block['type'] == 'end' and block['kind'] == expected and block['title']
+    asyncio.run(check())
+
+
+def test_ordinary_worker_delivered_reply_closes_its_own_run():
+    if importlib.util.find_spec('agent') is None:
+        import pytest
+        pytest.skip('Requires the installed Hermes SDK')
+    from hermes_matrix.overlay_adapter import MatrixAdapter
+    from hermes_matrix.progress import current_progress
+    from unittest.mock import Mock
+
+    async def check():
+        adapter = MatrixAdapter.__new__(MatrixAdapter)
+        adapter._pending_matrix = SimpleNamespace(deliver=AsyncMock(return_value='$reply'))
+        ordinary = SimpleNamespace(matrix=Mock(), group_stopping=False, identity={'event_key': 'key'})
+        event = SimpleNamespace(message_id='$prompt', source=SimpleNamespace(chat_id='!team'),
+                                _agentteams_message=ordinary)
+        send = AsyncMock(return_value='$end')
+        display = MatrixProgress(send, event)
+        token = current_progress.set(display)
+        try:
+            await adapter._send_final_text(event, 'session', '大家好', {}, False, 0, Mock())
+            await display.finish()
+        finally:
+            current_progress.reset(token)
+        send.assert_awaited_once()
+        run = send.call_args.args[1]['org.agentteams.run']
+        assert run['run_id'] == display.run_id
+        assert run['blocks'] == [{'type': 'end', 'kind': 'completed', 'title': '已完成'}]
+    asyncio.run(check())
+
+
 def test_parallel_same_name_calls_keep_exact_ids_results_and_one_run():
     if importlib.util.find_spec('agent') is None:
         import pytest
@@ -88,7 +134,7 @@ def test_successful_task_phase_closes_progress_and_keeps_its_run_on_recovery():
                                     _agentteams_recovery=identity)
             display = MatrixProgress(send, event)
             run_ids.append(display.run_id)
-            await display.finish(phase_complete=True)
+            await display.finish()
         assert run_ids[0] == run_ids[1]
         assert len(sent) == 2
         assert all(row['org.agentteams.run']['blocks'][0]['kind'] == 'quiet' for row in sent)
