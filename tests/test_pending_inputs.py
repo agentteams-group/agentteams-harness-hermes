@@ -12,7 +12,7 @@ def test_startup_restore_defers_pending_work_until_the_gateway_can_execute_it():
     runner = SimpleNamespace(_startup_restore_in_progress=True)
     matrix = Mock()
     matrix.load.return_value = {"state": {"pending": []}}
-    inputs = PendingInputs(SimpleNamespace(_message_handler=SimpleNamespace(__self__=runner)), matrix)
+    inputs = PendingInputs(SimpleNamespace(_message_handler=SimpleNamespace(__self__=runner), _client=Mock()), matrix)
 
     async def check():
         await inputs.drain()
