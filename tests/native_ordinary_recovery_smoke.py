@@ -36,6 +36,64 @@ class OrdinaryTests(unittest.IsolatedAsyncioTestCase):
         self.ordinary = PendingInputs(self.adapter, self.matrix)
         self.adapter._task_runs = {}
 
+    async def test_idle_polls_skip_known_context_but_retry_mutable_work(self):
+        keys = [str(i) for i in range(137)]
+        state = self.matrix.load.return_value
+        state["input_batch"] = True
+        state["state"]["pending"] = keys + [self.key]
+        def batch(requested):
+            return {k: self.entry if k == self.key else dict(self.entry, intent="context") for k in requested}
+        self.matrix.read_batch.side_effect = batch
+        self.matrix.message.side_effect = [AttributeError("transient"), self.saved]
+        self.client.send_message_event.side_effect = ["$done"]
+        await self.ordinary.drain()
+        self.matrix.message_claim.assert_not_called()
+        await self.ordinary.drain()
+        self.matrix.read_batch.assert_called_with([self.key])
+        self.matrix.message_delivered.assert_called_once()
+        state["state"]["pending"] = []
+        await self.ordinary.drain()
+        state["state"]["pending"] = keys[:1]
+        await self.ordinary.drain()
+        self.matrix.read_batch.assert_called_with(keys[:1])
+
+    async def test_transient_send_error_reuses_saved_reply(self):
+        self.client.send_message_event.side_effect = [AttributeError("temporary"), "$canonical"]
+        await self.ordinary.drain()
+        self.matrix.message_delivered.assert_not_called()
+        await self.ordinary.drain()
+        self.adapter.handle_message.assert_not_awaited()
+        self.assertEqual([call.kwargs["txn_id"] for call in self.client.send_message_event.await_args_list],
+                         ["same-txn", "same-txn"])
+        self.matrix.message_delivered.assert_called_once_with(self.identity, "$canonical")
+
+    async def test_resume_reloads_only_recent_same_room_context_before_claim(self):
+        state = self.matrix.load.return_value
+        state["input_batch"] = True
+        keys = ["old", "a", "other", "b"]
+        state["state"]["pending"] = keys
+        self.adapter._user_id = "@worker:test"
+        self.adapter._history = SimpleNamespace(limit=2)
+        self.ordinary.resume = AsyncMock()
+        self.matrix.message.return_value = self.matrix.message_claim.return_value = dict(self.saved, recovery="resume")
+
+        def batch(requested):
+            return {k: self.entry if k == self.key else dict(self.entry, intent="context", event_id=k,
+                    room_id="!other:test" if k == "other" else "!room:test") for k in requested}
+
+        self.matrix.read_batch.side_effect = batch
+        await self.ordinary.drain()
+        state["state"]["pending"] = keys + [self.key]
+        with patch("hermes_matrix.task_inputs.steer", AsyncMock(return_value=None)), \
+                patch("hermes_matrix.message_execution.requires_room_history", return_value=True):
+            self.matrix.read_batch.side_effect = [batch([self.key]), AttributeError("interrupted")]
+            await self.ordinary.drain()
+            self.matrix.message_claim.assert_not_called()
+            self.matrix.read_batch.side_effect = batch
+            await self.ordinary.drain()
+        self.matrix.read_batch.assert_called_with(["a", "b"])
+        self.assertEqual([row["event_id"] for row in self.ordinary.resume.await_args.args[-1]], ["a", "b"])
+
     async def test_missing_client_during_restart_leaves_unclaimed_input(self):
         self.adapter._client = None
         with patch('hermes_matrix.message_execution.logger.warning') as warning:

@@ -113,6 +113,9 @@ class PendingInputs:
         self.lock = asyncio.Lock()
         self.live = {}
         self.running = set()
+        # Only remember the room of immutable context inputs, never message
+        # content, control results, authorization or mutable execution state.
+        self.context_rooms = {}
 
     async def permitted(self, room, sender, *, thread=None):
         adapter = self.adapter
@@ -129,14 +132,19 @@ class PendingInputs:
         async with self.lock:
             snapshot = await asyncio.to_thread(self.matrix.load)
             live, self.live = self.live, {}
-            if not snapshot["state"]["pending"]:
+            keys = snapshot["state"]["pending"]
+            self.context_rooms = {key: self.context_rooms[key] for key in keys if key in self.context_rooms}
+            if not keys:
                 return
             joined = None
             busy = set()
             history = {}
-            keys = snapshot["state"]["pending"]
-            cached = await asyncio.to_thread(self.matrix.read_batch, keys) if snapshot.get("input_batch") is True else {}
+            unknown = [key for key in keys if key not in self.context_rooms]
+            cached = await asyncio.to_thread(self.matrix.read_batch, unknown) if unknown and snapshot.get("input_batch") is True else {}
             for key in keys:
+                if key in self.context_rooms:
+                    history.setdefault(self.context_rooms[key], []).append(key)
+                    continue
                 try:
                     entry = cached[key] if key in cached else await asyncio.to_thread(self.matrix.input, key)
                     if entry is None:
@@ -146,7 +154,8 @@ class PendingInputs:
                     continue
                 room = entry["room_id"]
                 if entry["intent"] == "context":
-                    history.setdefault(room, []).append(entry)
+                    self.context_rooms[key] = room
+                    history.setdefault(room, []).append(key)
                     continue
                 if entry["intent"] == "control":
                     try:
@@ -193,14 +202,30 @@ class PendingInputs:
                         if await steer(self.adapter, entry) is not None:
                             busy.add(room)
                             continue
+                    native = live.get(key)
+                    context = []
+                    if (view["recovery"] == "resume" and native is None and history.get(room)
+                            and self.adapter._history.limit
+                            and await asyncio.to_thread(requires_room_history, entry, str(self.adapter._user_id))):
+                        recent = history[room][-self.adapter._history.limit:]
+                        missing = [k for k in recent if k not in cached]
+                        if missing and snapshot.get("input_batch") is True:
+                            cached.update(await asyncio.to_thread(self.matrix.read_batch, missing))
+                        for k in recent:
+                            item = cached[k] if k in cached else await asyncio.to_thread(self.matrix.input, k)
+                            if not item or item["intent"] != "context" or item["room_id"] != room:
+                                raise RecoveryConflict("Pending Matrix context changed")
+                            context.append(item)
                     claimed = await asyncio.to_thread(self.matrix.message_claim, key)
                     mode = claimed["recovery"]
                     if mode == "deliver":
                         await self.deliver(claimed)
                     elif mode == "resume":
                         busy.add(room)
-                        await self.resume(key, claimed, live.get(key), history.get(room, []))
+                        await self.resume(key, claimed, native, context)
                 except Exception as exc:
+                    if entry["intent"] == "message" and joined is not None and key not in self.running:
+                        await asyncio.to_thread(self.matrix.message_recovery_failed, key)
                     busy.add(room)
                     # Do not log message text, exception arguments or credentials.
                     frame = traceback.extract_tb(exc.__traceback__)[-1]

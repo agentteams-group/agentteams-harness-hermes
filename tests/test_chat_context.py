@@ -20,6 +20,11 @@ class ContextTests(IsolatedAsyncioTestCase):
         self.adapter = Obj(_message_handler=Obj(__self__=self.runner), _active_sessions={})
         self.ctx = RoomContext(self.adapter)
 
+    async def test_zero_usage_keeps_the_native_window(self):
+        self.runner._resolve_context_figures.return_value = (0, 4096, "model", "")
+        self.assertEqual(await self.ctx.request(self.room, "get"),
+                         dict(status="unavailable", used_tokens=0, window_tokens=4096))
+
     async def test_exact_room(self):
         self.assertEqual(await self.ctx.request(self.room, "get"),
                          dict(status="ready", used_tokens=101, window_tokens=200))

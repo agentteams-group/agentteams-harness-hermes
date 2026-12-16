@@ -791,6 +791,10 @@ class MatrixAdapter(_NativeMatrixAdapter):
         shared = getattr(self, "_shared_sync", None)
         if shared is None:
             return await super()._absorb_sync(client, sync_data, initial=initial)
+        # The Worker refreshes its environment from runtime.yaml without
+        # restarting the Matrix adapter. Apply both grants and revocations.
+        if "MATRIX_GROUP_ALLOW_FROM" in os.environ:
+            self._dual_allow = DualAllowList.from_env()
         native = super()._absorb_sync
         cursor = await shared.absorb(sync_data, lambda data: native(client, data, initial=initial))
         if initial:

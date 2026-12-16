@@ -55,7 +55,7 @@ class RoomContext:
         else:
             status = "ready" if used > 0 and window > 0 else "unavailable"
         result = {"status": status}
-        if used > 0 and window > 0:
+        if used >= 0 and window > 0:
             result.update(used_tokens=used, window_tokens=window)
         if readonly:
             result["read_only"] = True

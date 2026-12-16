@@ -129,6 +129,15 @@ class NativeSyncTests(unittest.IsolatedAsyncioTestCase):
         polled = await self.client.sync(since="stale-native-cache", timeout=30000)
         return await self.adapter._absorb_sync(self.client, polled)
 
+    async def test_live_worker_membership_refreshes_before_dispatch(self):
+        self.adapter._shared_sync = SimpleNamespace(absorb=AsyncMock(return_value="next"))
+        with patch.dict(os.environ, MATRIX_GROUP_POLICY="allowlist", MATRIX_GROUP_ALLOW_FROM="@added:test"):
+            await self.adapter._absorb_sync(self.adapter._client, {}, initial=True)
+            self.assertTrue(self.adapter._dual_allow.permits("@added:test", is_dm=False))
+            os.environ["MATRIX_GROUP_ALLOW_FROM"] = "@other:test"
+            await self.adapter._absorb_sync(self.adapter._client, {}, initial=True)
+            self.assertFalse(self.adapter._dual_allow.permits("@added:test", is_dm=False))
+
     async def test_startup_replays_compacted_input_without_dispatching_it_again(self):
         old = event("$retired")
         key = matrix_event_key("!room:test", old["event_id"])
