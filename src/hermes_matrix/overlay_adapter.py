@@ -297,9 +297,8 @@ class MatrixAdapter(_NativeMatrixAdapter):
         if ordinary:
             if ordinary.group_stopping:
                 return
-            if getattr(event, "_agentteams_leader_intake", False):
-                from leader_room_input import leader_result
-                text_content = leader_result(text_content)
+            from hermes_matrix.message_execution import public_reply
+            text_content = public_reply(text_content, getattr(event, "_agentteams_leader_intake", False))
             saved = await asyncio.to_thread(ordinary.matrix.message_save_reply, ordinary.identity, text_content)
             reply_id = await self._pending_matrix.deliver(saved)
             record_delivery(types.SimpleNamespace(success=True, message_id=reply_id))

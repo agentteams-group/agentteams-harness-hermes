@@ -11,7 +11,7 @@ from task_coordination import requires_room_history
 from task_recovery import RecoveryConflict
 from worker_matrix_history import history_blocking
 from worker_matrix_raw import intake_quarantine_entry
-from worker_matrix_state import WorkerMatrix, matrix_event_key
+from worker_matrix_state import WorkerMatrix, display_only_progress, matrix_event_key
 from runtime_control import GROUP_CONTROL_EVENT
 from hermes_matrix.message_execution import native_gateway_restoring
 
@@ -181,13 +181,16 @@ class NativeSync:
                 cached = {}
                 if snapshot.get("input_batch") is True:
                     keys = [matrix_event_key(room, raw["event_id"]) for raw in timeline.get("events", [])
-                            if raw.get("type") in {"m.room.message", "m.room.encrypted", "org.agentteams.coordination"}]
+                            if raw.get("type") in {"m.room.message", "m.room.encrypted", "org.agentteams.coordination"}
+                            and not display_only_progress(raw)]
                     cached = await asyncio.to_thread(self.matrix.read_batch, keys)
                 for raw in timeline.get("events", []):
                     if raw.get("type") == GROUP_CONTROL_EVENT:
                         item = await self.prepare_group(room, raw)
                         if item:
                             inputs.append(item)
+                        continue
+                    if display_only_progress(raw):
                         continue
                     slot = futures.get((room, raw["event_id"]))
                     if slot is None:

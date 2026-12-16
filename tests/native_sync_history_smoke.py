@@ -55,12 +55,14 @@ class HistoryTests(unittest.IsolatedAsyncioTestCase):
     async def test_backfill_respects_remaining_budget_and_skips_receipt_lookups(self):
         self.gap["scanned"] = 47
         receipt = {**self.message("$receipt"), "type": "com.agentteams.session_receipt"}
-        self.page([receipt, self.message("$new")])
+        progress = self.message("$progress")
+        progress["content"]["org.agentteams.progress_only"] = True
+        self.page([receipt, progress, self.message("$new")])
         self.matrix.input = Mock(wraps=self.matrix.input)
         assert await recover_history(self.shared) == {}
         assert int(self.client.api.request.await_args.kwargs["query_params"]["limit"]) == 3
         self.matrix.input.assert_called_once_with(matrix_event_key(self.room, "$new"))
-        assert self.matrix.backfill.call_args.args[1]["scanned"] == 2
+        assert self.matrix.backfill.call_args.args[1]["scanned"] == 3
 
     async def test_compacted_anchor_keeps_coverage_without_enqueuing_old_message(self):
         anchor = self.message("$anchor")

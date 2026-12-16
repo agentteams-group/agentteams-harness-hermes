@@ -36,6 +36,21 @@ class OrdinaryTests(unittest.IsolatedAsyncioTestCase):
         self.ordinary = PendingInputs(self.adapter, self.matrix)
         self.adapter._task_runs = {}
 
+    async def test_missing_client_during_restart_leaves_unclaimed_input(self):
+        self.adapter._client = None
+        with patch('hermes_matrix.message_execution.logger.warning') as warning:
+            await self.ordinary.drain()
+        warning.assert_not_called()
+        self.matrix.message_claim.assert_not_called()
+
+    def test_no_internal_silence_diagnostic_in_public_reply(self):
+        from hermes_matrix.message_execution import public_reply
+        from gateway.run_turn import _unexpected_silence_reply
+        marker = _unexpected_silence_reply()
+        self.assertEqual(public_reply(marker, True), "NO_REPLY")
+        self.assertIn("未生成", public_reply(marker, False))
+        self.assertEqual(public_reply("Mention: " + marker, False), "Mention: " + marker)
+
     async def test_pending_task_steer_does_not_spend_ordinary_attempts(self):
         self.matrix.message.return_value = {**self.saved, "recovery": "resume"}
         with patch("hermes_matrix.task_inputs.steer", new=AsyncMock(side_effect=[False, True, True, True])) as steer:

@@ -7,7 +7,7 @@ from mautrix.types import BaseMessageEventContentFuncs, EventType, PaginationDir
 from runtime_control import GROUP_CONTROL_EVENT
 from task_recovery import RecoveryConflict
 from worker_matrix_history import backfill_round
-from worker_matrix_state import matrix_event_key
+from worker_matrix_state import display_only_progress, matrix_event_key
 
 from hermes_matrix.sync_state import Admission, _admission, replay_input
 
@@ -21,8 +21,7 @@ async def recover_history(sync):
             joined = set(await sync.client.get_joined_rooms())
         if room not in joined or not await sync.adapter._is_allowed_matrix_room_event(room):
             raise RecoveryConflict("History room is outside current membership or policy")
-        # Preparing each event involves a Controller lookup. Keep individual pages
-        # within the shared recovery deadline, preserving its total event budget.
+        # One input lookup batch per page, within the shared recovery budget.
         page = await sync.client.get_messages(RoomID(room), PaginationDirection.BACKWARD,
                                               from_token=token, limit=min(10, limit),
                                               filter_json={"not_types": ["com.agentteams.session_receipt"]})
@@ -32,6 +31,8 @@ async def recover_history(sync):
 
     async def prepare(room, events, until):
         inputs = []
+        events = [e for e in events if str(e.event_id) == until or e.type != EventType.ROOM_MESSAGE
+                  or not display_only_progress(e.serialize())]
         cached = {}
         if getattr(sync.matrix, "batch_enabled", False) is True:
             keys = [matrix_event_key(room, str(e.event_id)) for e in events

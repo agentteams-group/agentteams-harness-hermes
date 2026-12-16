@@ -7,6 +7,7 @@ from functools import wraps
 from types import SimpleNamespace
 import json
 import logging
+import traceback
 import time
 
 from task_coordination import requires_room_history
@@ -20,6 +21,16 @@ from hermes_matrix.session_cache import session_fingerprint
 logger = logging.getLogger(__name__)
 # The pinned gateway copies this context when it submits the agent worker thread.
 ordinary_turn = ContextVar("hermes_ordinary_turn", default=None)
+
+
+def public_reply(text, intake):
+    from gateway.run_turn import _unexpected_silence_reply
+    if text.strip() == _unexpected_silence_reply():
+        return "NO_REPLY" if intake else "本次未生成有效回复，请重试或补充具体要求。"
+    if intake:
+        from leader_room_input import leader_result
+        return leader_result(text)
+    return text
 
 
 async def quiet_intake(adapter, turn, event, session_key):
@@ -113,7 +124,7 @@ class PendingInputs:
                 and adapter._is_sender_authorized(sender, chat_type="dm" if is_dm else "group", chat_id=room, thread_id=thread) is True)
 
     async def drain(self):
-        if self.lock.locked() or native_gateway_restoring(self.adapter):
+        if self.lock.locked() or native_gateway_restoring(self.adapter) or getattr(self.adapter, "_client", None) is None:
             return
         async with self.lock:
             snapshot = await asyncio.to_thread(self.matrix.load)
@@ -164,7 +175,8 @@ class PendingInputs:
                                 and await self.adapter._is_allowed_matrix_room_event(room)):
                             await self.resume_assignment(entry)
                         continue
-                    relation = entry["input"]["content"].get("m.relates_to") or {}
+                    relation = entry["input"]["content"].get("m.relates_to")
+                    relation = relation if isinstance(relation, dict) else {}
                     thread = relation.get("event_id") if relation.get("rel_type") == "m.thread" else None
                     if not await self.permitted(room, entry["input"]["sender"], thread=thread):
                         continue
@@ -190,7 +202,9 @@ class PendingInputs:
                         await self.resume(key, claimed, live.get(key), history.get(room, []))
                 except Exception as exc:
                     busy.add(room)
-                    logger.warning("Matrix work %s remains pending (%s)", key, type(exc).__name__)
+                    # Do not log message text, exception arguments or credentials.
+                    frame = traceback.extract_tb(exc.__traceback__)[-1]
+                    logger.warning("Matrix work %s remains pending (%s in %s:%d)", key, type(exc).__name__, frame.name, frame.lineno)
 
     async def resume_control(self, key, entry):
         from task_coordination import IgnoredNotification, notification
@@ -254,7 +268,8 @@ class PendingInputs:
         if saved["recovery"] != "deliver" or saved["execution"]["state"] != "active":
             raise RecoveryConflict("Worker cannot send an unowned or unverified reply")
         entry = saved["input"]
-        relation = entry["input"]["content"].get("m.relates_to") or {}
+        relation = entry["input"]["content"].get("m.relates_to")
+        relation = relation if isinstance(relation, dict) else {}
         reply = {"m.in_reply_to": {"event_id": entry["event_id"]}}
         if relation.get("rel_type") == "m.thread" and relation.get("event_id"):
             reply.update(rel_type="m.thread", event_id=relation["event_id"], is_falling_back=True)
@@ -282,7 +297,8 @@ class PendingInputs:
         if runner is None or getattr(runner, "session_store", None) is None:
             raise RecoveryConflict("Native Hermes session store is unavailable")
         if native_event is None:
-            relation = content.get("m.relates_to") or {}
+            relation = content.get("m.relates_to")
+            relation = relation if isinstance(relation, dict) else {}
             thread = relation.get("event_id") if relation.get("rel_type") == "m.thread" else None
             source = self.adapter.build_source(chat_id=room, chat_type="dm" if await self.adapter._is_dm_room(room) else "group",
                 user_id=sender, message_id=event_id, thread_id=thread)
