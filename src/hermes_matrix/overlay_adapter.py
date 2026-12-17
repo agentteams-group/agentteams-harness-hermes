@@ -124,6 +124,7 @@ class MatrixAdapter(_NativeMatrixAdapter):
 
     _session_receipts = None
     _room_context = None
+    _resume_task = None
 
     def __init__(self, config: PlatformConfig):
         super().__init__(config)
@@ -366,7 +367,41 @@ class MatrixAdapter(_NativeMatrixAdapter):
             return await asyncio.to_thread(WorkerMatrix("hermes").accept,
                 room, event_id, decoded, intent, task_id=task_id, **({"leader_intake": True} if leader_intake else {}))
 
+    async def _load_interrupted(self):
+        self._interrupted = {}
+        if os.getenv("AGENTTEAMS_AGENT_ROLE") == "manager" and self._session_receipts and self._user_id:
+            saved = await asyncio.to_thread(self._session_receipts.pending_direct, self._user_id)
+            self._interrupted = {(room, source): sender for room, source, sender in saved}
+
+    async def _resume_direct(self):
+        from copy import copy
+        while self._interrupted:
+            for key, sender in list(self._interrupted.items()):
+                room, source = key
+                try:
+                    members = await self._client.get_joined_members(room)
+                    event = await self._client.get_event(room, source)
+                    if (set(members) != {self._user_id, sender} or not self._dual_allow.permits(sender, is_dm=True)
+                            or str(event.room_id) != room or str(event.event_id) != source
+                            or str(event.sender) != sender or str(event.type) != "m.room.message"):
+                        await asyncio.to_thread(self._session_receipts.finish_direct, self._user_id, room, source)
+                        self._interrupted.pop(key)
+                        continue
+                    # Only a verified, previously running input may pass the
+                    # native startup age filter. Keep the original session ID.
+                    resumed = copy(event)
+                    resumed.timestamp = 0
+                    self._interrupted.pop(key)
+                    await self._on_room_message(resumed)
+                except Exception:
+                    self._interrupted[key] = sender
+                    logger.warning("Manager direct input recovery deferred", exc_info=True)
+            if self._interrupted:
+                await asyncio.sleep(10)
+
     async def _on_room_message(self, event):
+        if (str(event.room_id), str(event.event_id)) in getattr(self, "_interrupted", {}):
+            return
         if (os.getenv("AGENTTEAMS_AGENT_ROLE") == "manager" and self._session_receipts
                 and await asyncio.to_thread(self._session_receipts.was_completed, str(event.room_id), str(event.event_id))):
             return
@@ -620,11 +655,17 @@ class MatrixAdapter(_NativeMatrixAdapter):
                "session_key": session_key, "stopped": False,
                "inputs": getattr(event, "_agentteams_inputs", [event.text]),
                "input_ids": getattr(event, "_agentteams_input_ids", [event.message_id])}
+        journal = self._session_receipts if not ordinary and os.getenv("AGENTTEAMS_AGENT_ROLE") == "manager" else None
+        if journal:
+            await asyncio.to_thread(journal.start_direct, self._user_id, room, event.message_id, event.source.user_id)
         self._direct_runs[room] = run
         status = "completed"
         try:
             await self._execution_status(run, "running")
             return await super()._process_message_background(event, session_key)
+        except asyncio.CancelledError:
+            status = None if journal else "failed"
+            raise
         except BaseException:
             status = "failed"
             raise
@@ -642,7 +683,10 @@ class MatrixAdapter(_NativeMatrixAdapter):
                         await asyncio.to_thread(ordinary.matrix.group_run, event.message_id, "end")
                     except (OSError, ValueError):
                         logger.warning("Durable direct execution closure deferred", exc_info=True)
-            await self._execution_status(run, "stopped" if run["stopped"] else status)
+            if status or run["stopped"]:
+                if journal:
+                    await asyncio.to_thread(journal.finish_direct, self._user_id, room, event.message_id)
+                await self._execution_status(run, "stopped" if run["stopped"] else status)
 
     async def _restore_assistant_reply(self, event, raw):
         relation = raw.get("m.relates_to")
@@ -839,6 +883,8 @@ class MatrixAdapter(_NativeMatrixAdapter):
 
     async def connect(self, *, is_reconnect: bool = False) -> bool:
         trace_event("startup.stage", stage="matrix.connect")
+        if not is_reconnect:
+            await self._load_interrupted()
         try:
             # Native connect can dispatch its initial sync synchronously.
             # Claim before connecting; waiting for a post-connect gate in a
@@ -850,6 +896,8 @@ class MatrixAdapter(_NativeMatrixAdapter):
             raise
         if ok and self._client is not None:
             self._wrap_send_message_event()
+            if getattr(self, "_interrupted", {}) and not self._resume_task:
+                self._resume_task = asyncio.create_task(self._resume_direct())
             if self._room_context is None and os.getenv("MATRIX_ACCESS_TOKEN"):
                 from hermes_matrix.chat_context import RoomContext
                 context = RoomContext(self)
@@ -867,6 +915,10 @@ class MatrixAdapter(_NativeMatrixAdapter):
         return ok
 
     async def disconnect(self):
+        if self._resume_task:
+            self._resume_task.cancel()
+            await asyncio.gather(self._resume_task, return_exceptions=True)
+            self._resume_task = None
         if self._room_context:
             await self._room_context.close()
             self._room_context = None

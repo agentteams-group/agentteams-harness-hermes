@@ -15,6 +15,36 @@ async def check():
         adapter = MatrixAdapter.__new__(MatrixAdapter)
         adapter._session_receipts = Receipts(Path(directory))
         event = SimpleNamespace(source=SimpleNamespace(chat_id="!dm:test"), message_id="$source")
+        adapter._user_id = "@manager:test"
+        sender, room = "@alice:test", event.source.chat_id
+        from hermes_matrix.overlay_adapter import _NativeMatrixAdapter
+        event.source.user_id = sender
+        event.raw_message = {}
+        event.text = "hello"
+        adapter._direct_runs = {}
+        adapter._execution_status = AsyncMock()
+        with patch.object(adapter, "_direct_member", new=AsyncMock(return_value=True)), patch.object(
+            _NativeMatrixAdapter, "_process_message_background", new=AsyncMock(side_effect=asyncio.CancelledError)
+        ):
+            try:
+                await adapter._process_managed_message(event, "dm")
+            except asyncio.CancelledError:
+                pass
+        assert adapter._session_receipts.pending_direct(adapter._user_id) == [(room, event.message_id, sender)]
+        original = SimpleNamespace(room_id=room, sender=sender, event_id=event.message_id, type="m.room.message",
+                                   timestamp=123, content={"msgtype":"m.text","body":"hello"})
+        adapter._client = SimpleNamespace(get_event=AsyncMock(return_value=original),
+            get_joined_members=AsyncMock(return_value={adapter._user_id:{},sender:{}}))
+        adapter._dual_allow = Mock()
+        adapter._direct_runs = {}
+        with patch.object(adapter, "_on_matrix_input", new=AsyncMock()) as dispatch:
+            await adapter._load_interrupted()
+            await adapter._on_room_message(original)
+            dispatch.assert_not_called()
+            await adapter._resume_direct()
+            await adapter._resume_direct()
+            dispatch.assert_awaited_once()
+            assert dispatch.call_args.args[0].event_id == event.message_id and original.timestamp == 123
         row = Mock()
         send = AsyncMock(return_value="$end")
         display = MatrixProgress(send, event)
@@ -38,6 +68,7 @@ async def check():
         assert request.call_args.args[2]["status"] == "completed"
         assert request.call_args.args[2]["m.relates_to"]["event_id"] == "$source"
         assert row.call_count == 2
+        assert not adapter._session_receipts.pending_direct(adapter._user_id)
 
 
 asyncio.run(check())
