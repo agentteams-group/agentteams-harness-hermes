@@ -15,6 +15,9 @@ def test_delegate_progress_shows_the_declared_child_goals():
         display = MatrixProgress(send, SimpleNamespace(message_id='$source', source=SimpleNamespace(chat_id='!task')))
         await display.tool('child', 'delegate_task', {'tasks': [{'goal': '扫描目录'}, {'goal': '检查测试\n附加说明'}]})
         block = send.await_args.args[1]['org.agentteams.run']['blocks'][0]
+        assert [child['task'] for child in block['subagents']] == ['扫描目录', '检查测试']
+        assert len({child['name'] for child in block['subagents']}) == 2
+        assert block['subagents'][0]['status'] == 'running'
         assert block['subagent_action'] == 'spawn_agent'
         assert block['subagent_target'] == '扫描目录、检查测试'
     asyncio.run(check())
