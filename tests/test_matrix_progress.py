@@ -20,6 +20,12 @@ def test_delegate_progress_shows_the_declared_child_goals():
         assert block['subagents'][0]['status'] == 'running'
         assert block['subagent_action'] == 'spawn_agent'
         assert block['subagent_target'] == '扫描目录、检查测试'
+        await display.tool('child', 'delegate_task', {}, '{"results":[{"task_index":1,"status":"failed"},{"task_index":0,"status":"completed"}]}', finished=True)
+        final = send.await_args.args[1]['m.new_content']['org.agentteams.run']['blocks'][0]
+        assert [row['status'] for row in final['subagents']] == ['completed', 'failed']
+        await display.tool('bg', 'delegate_task', {'goal':'扫描', 'profile':'Scout'}, '{"status":"dispatched"}', finished=True)
+        child = send.await_args.args[1]['org.agentteams.run']['blocks'][0]['subagents'][0]
+        assert (child['name'], child['status']) == ('Scout', 'running')
     asyncio.run(check())
 
 

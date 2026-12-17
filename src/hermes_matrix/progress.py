@@ -2,6 +2,7 @@
 import asyncio
 from contextvars import ContextVar
 from functools import wraps
+import json
 import logging
 import threading
 import time
@@ -137,8 +138,24 @@ class MatrixProgress:
                         'name': progress_text(label.strip())[:48] if isinstance(label, str) and label.strip() else f'子智能体 {self.child_count}',
                         'task': progress_text(goal.strip().split('\n', 1)[0])[:120] if isinstance(goal, str) else '',
                     })
-            state = 'running' if not finished else 'failed' if failed else 'completed'
-            children = [{**row, 'status': state} for row in self.children.get(identity, [])]
+            states = {}
+            fallback = 'failed' if finished and failed else 'running'
+            if finished:
+                try:
+                    report = json.loads(result) if isinstance(result, str) else result
+                except ValueError:
+                    report = None
+                if isinstance(report, dict):
+                    entries = report.get('results') or report.get('inline_results')
+                    for item in entries if isinstance(entries, list) else []:
+                        if isinstance(item, dict) and isinstance(item.get('task_index'), int):
+                            state = item.get('status')
+                            states[item['task_index']] = {
+                                'completed': 'completed', 'interrupted': 'stopped', 'error': 'failed',
+                                'failed': 'failed', 'timeout': 'failed',
+                            }.get(state, fallback)
+            children = [{**row, 'status': states.get(i, fallback)}
+                        for i, row in enumerate(self.children.get(identity, []))]
             block.update(subagent_action='spawn_agent', subagents=children,
                          subagent_target='、'.join(child['task'][:80] for child in children[:4]))
         await self.publish('tool:' + identity, block, segment=segment)
