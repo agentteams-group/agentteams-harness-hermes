@@ -122,7 +122,8 @@ class MatrixProgress:
         if finished:
             failed, _ = _detect_tool_failure(name, result)
             block.update(status='failed' if failed else 'succeeded', result=bounded(result), finished_at=int(time.time() * 1000))
-        if name == 'delegate_task':
+        if name == 'delegate_task' and (identity in self.children or (
+                isinstance(arguments, dict) and str(arguments.get('action') or 'spawn').strip().lower() == 'spawn')):
             if identity not in self.children and isinstance(arguments, dict):
                 tasks = arguments.get('tasks')
                 tasks = tasks if isinstance(tasks, list) and tasks else [arguments]
@@ -131,11 +132,11 @@ class MatrixProgress:
                     if not isinstance(row, dict):
                         continue
                     self.child_count += 1
-                    label = row.get('name') or row.get('agent_name') or row.get('profile')
+                    label = row.get('name') or row.get('agent_name') or row.get('profile') or row.get('role')
                     goal = row.get('goal')
                     self.children[identity].append({
                         'id': f'child-{self.child_count}',
-                        'name': progress_text(label.strip())[:48] if isinstance(label, str) and label.strip() else f'子智能体 {self.child_count}',
+                        'name': progress_text(label.strip())[:48] if isinstance(label, str) and label.strip() else f'Hermes-{self.child_count}',
                         'task': progress_text(goal.strip().split('\n', 1)[0])[:120] if isinstance(goal, str) else '',
                     })
             states = {}
