@@ -400,7 +400,7 @@ class MatrixAdapter(_NativeMatrixAdapter):
                 await asyncio.sleep(10)
 
     async def _on_room_message(self, event):
-        if (str(event.room_id), str(event.event_id)) in getattr(self, "_interrupted", {}):
+        if getattr(self, "_interrupted", None) and (str(event.room_id), str(event.event_id)) in self._interrupted:
             return
         if (os.getenv("AGENTTEAMS_AGENT_ROLE") == "manager" and self._session_receipts
                 and await asyncio.to_thread(self._session_receipts.was_completed, str(event.room_id), str(event.event_id))):
