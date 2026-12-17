@@ -525,6 +525,9 @@ def bridge_openclaw_to_hermes(
     matrix_block = _matrix_yaml_block(openclaw_cfg)
     if matrix_block:
         existing_yaml["matrix"] = {**existing_yaml.get("matrix", {}), **matrix_block}
+        # Detached completions cannot re-enter a sealed Matrix message.
+        # Join children before committing the parent's final reply.
+        existing_yaml.setdefault("delegation", {}).setdefault("gateway_mode", "inline")
 
     auxiliary_vision_block = _auxiliary_vision_yaml_block(openclaw_cfg)
     if auxiliary_vision_block:

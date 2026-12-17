@@ -87,6 +87,11 @@ def _bridge_and_read(openclaw_cfg: dict, initial_config: dict | None = None) -> 
         return yaml.safe_load((hermes_home / "config.yaml").read_text())
 
 
+def test_matrix_delegation_returns_before_the_originating_message_closes():
+    config = _bridge_and_read(_make_openclaw_cfg(vision=False), {"delegation": {"max_depth": 2}})
+    assert config["delegation"] == {"max_depth": 2, "gateway_mode": "inline"}
+
+
 def test_team_task_tools_use_projected_scope_and_actual_process(tmp_path, monkeypatch):
     monkeypatch.delenv("TEAMHARNESS_RUNTIME_CONFIG", raising=False)
     runtime = tmp_path / "runtime/runtime.yaml"
