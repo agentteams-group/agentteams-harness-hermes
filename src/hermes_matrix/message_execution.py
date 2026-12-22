@@ -310,6 +310,19 @@ class PendingInputs:
         return str(result)
 
     async def resume(self, key, claimed, native_event, history):
+        context = getattr(self.adapter, "_room_context", None)
+        room = claimed["input"]["room_id"]
+        if context is None:
+            return await self._resume_native(key, claimed, native_event, history)
+        if room in context.retired:
+            return
+        context.admitting.add((room, key))
+        try:
+            return await self._resume_native(key, claimed, native_event, history)
+        finally:
+            context.admitting.discard((room, key))
+
+    async def _resume_native(self, key, claimed, native_event, history):
         from gateway.platforms.event import MessageEvent
         entry = claimed["input"]
         if entry.get("promoted_for"):
@@ -344,6 +357,12 @@ class PendingInputs:
         if leader_intake:
             native_event.text = triage_prompt(room, event_id, native_event.text)
             native_event._agentteams_leader_intake = True
+        from .assistant_topics import admission, record_session
+        private = "ordinary"
+        if getattr(native_event.source, "chat_type", "") == "dm":
+            private = await admission(room, str(getattr(self.adapter, "_user_id", "")), sender)
+        if private == "deny":
+            raise RecoveryConflict("Invalid assistant room owner")
         session_key = runner._session_key_for_source(native_event.source)
         if runner._is_session_running(session_key) or session_key in self.adapter._active_sessions:
             return
@@ -358,6 +377,8 @@ class PendingInputs:
         fingerprint = await asyncio.to_thread(session_fingerprint, store, current)
         reuse = sessions.usable(view, current.session_id if current else None, fingerprint)
         session = await asyncio.to_thread(store.get_or_create_session, native_event.source, force_new=not reuse, touch_activity=False)
+        if private in ("manager", "leader"):
+            record_session(store, room, session)
         if not reuse or session.session_id != current.session_id:
             runner._evict_cached_agent(session_key)
         latest = await asyncio.to_thread(self.matrix.message_current, identity)

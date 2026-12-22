@@ -11,6 +11,8 @@ class RoomContext:
         self.adapter = adapter
         self.jobs = {}
         self.started = set()
+        self.retired = set()
+        self.admitting = set()
         self.failed = {}
 
     def busy(self, runner, key):
@@ -28,6 +30,16 @@ class RoomContext:
 
     async def request(self, room, action):
         runner = getattr(self.adapter._message_handler, "__self__", None)
+        if action == "purge":
+            from .assistant_topics import purge
+            if (runner is None or room in getattr(self.adapter, "_direct_runs", {})
+                    or room in getattr(self.adapter, "_task_runs", {})
+                    or any(r == room for r, _ in self.admitting)):
+                return {"purged": False}
+            result = purge(self, runner, room)
+            if result["purged"]:
+                self.retired.add(room)
+            return result
         entry = self.lookup(runner, room) if runner else None
         if not entry:
             return {"status": "unavailable"}
@@ -104,7 +116,10 @@ class RoomContext:
             def log_message(self, *args):
                 pass
 
-        handler = context_handler(Base, lambda: os.getenv("MATRIX_ACCESS_TOKEN"), request)
+        # Preserve existing usage and compaction on older shared transports.
+        import inspect
+        opts = {"allow_topic_purge": True} if "allow_topic_purge" in inspect.signature(context_handler).parameters else {}
+        handler = context_handler(Base, lambda: os.getenv("MATRIX_ACCESS_TOKEN"), request, **opts)
         self.server = ThreadingHTTPServer(("0.0.0.0", int(os.getenv("AGENTTEAMS_CONSOLE_PORT", "8088"))), handler)
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
 

@@ -645,6 +645,13 @@ class MatrixAdapter(_NativeMatrixAdapter):
                 return await run_group(self, event, session_key, super()._process_message_background)
             return await super()._process_message_background(event, session_key)
         room = event.source.chat_id
+        from .assistant_topics import admission, MANAGER_CONTEXT
+        private = await admission(room, str(self._user_id), event.source.user_id)
+        context = getattr(self, "_room_context", None)
+        if private == "deny" or (context and room in context.retired):
+            return
+        if private == "manager" and not _is_commandish(event.text):
+            event.text = MANAGER_CONTEXT + event.text
         ordinary = getattr(event, "_agentteams_message", None)
         shared_sync = getattr(self, "_shared_sync", None)
         recoverable = ordinary is not None and getattr(shared_sync, "group_control_recovery", False)
@@ -1025,6 +1032,10 @@ class MatrixAdapter(_NativeMatrixAdapter):
         if os.getenv("AGENTTEAMS_AGENT_ROLE") == "manager":
             self._dual_allow = DualAllowList.from_env()
         is_dm = await self._is_dm_room(room_id)
+        from .assistant_topics import admission
+        private = await admission(room_id, str(self._user_id), sender) if is_dm else "ordinary"
+        if private == "deny":
+            return None
         if not self._dual_allow.permits(sender, is_dm=is_dm):
             return None
 
