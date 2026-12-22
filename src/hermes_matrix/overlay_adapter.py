@@ -466,7 +466,7 @@ class MatrixAdapter(_NativeMatrixAdapter):
         from gateway.platforms.event import MessageEvent
         content = event.content if isinstance(event.content, dict) else event.content.serialize()
         own_control = (str(event.sender) == str(self._user_id)
-                       and packet["meta"]["teamharness_coordination"]["kind"] in {"handoff", "main_task_ready", "assistant_digest"})
+                       and packet["meta"]["teamharness_coordination"]["kind"] in {"handoff", "main_task_ready", "assistant_digest", "task_persist"})
         message = MessageEvent(text=packet["text"], source=source,
             message_id=str(event.event_id), raw_message=content,
             internal=own_control, allow_gateway_control=False)
