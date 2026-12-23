@@ -45,6 +45,7 @@ from hermes_matrix.policies import (
 )
 
 logger = logging.getLogger(__name__)
+_public_inspection_reply = ContextVar("agentteams_public_inspection_reply", default=False)
 _coordination_turn = ContextVar("agentteams_task_notification", default=False)
 _matrix_source_event = ContextVar("agentteams_matrix_source", default=None)
 try:
@@ -292,6 +293,17 @@ class MatrixAdapter(_NativeMatrixAdapter):
 
     async def _send_final_text(self, event, session_key, text_content, metadata,
                                is_ephemeral_response, ephemeral_ttl, record_delivery):
+        if _coordination_turn.get() == "task_persist":
+            from leader_room_input import leader_result
+            answer = leader_result(text_content)
+            if answer == "NO_REPLY":
+                return
+            token = _public_inspection_reply.set(True)
+            try:
+                return await super()._send_final_text(event, session_key, answer, metadata,
+                    is_ephemeral_response, ephemeral_ttl, record_delivery)
+            finally:
+                _public_inspection_reply.reset(token)
         if (_coordination_turn.get() == "main_task_ready" and text_content.strip() in {"", "NO_REPLY"}):
             return
         from hermes_matrix.progress import current_progress
@@ -558,7 +570,7 @@ class MatrixAdapter(_NativeMatrixAdapter):
                 event._task_protocol_meta = {**(getattr(event, "_task_protocol_meta", {}) or {}),
                     "agent_matrix_user_id": str(self._user_id)}
                 from hermes_matrix.progress import MatrixProgress, current_progress
-                quiet = getattr(event, "_agentteams_leader_intake", False) or (public_event or {}).get("kind") == "assistant_digest"
+                quiet = getattr(event, "_agentteams_leader_intake", False) or (public_event or {}).get("kind") in {"assistant_digest", "task_persist"}
                 display = None if quiet else MatrixProgress(self._send_room_message, event)
                 display_token = current_progress.set(display)
                 failed = cancelled = False
@@ -978,7 +990,11 @@ class MatrixAdapter(_NativeMatrixAdapter):
                 if _coordination_turn.get() == "assistant_digest" and "org.agentteams.approval" not in content:
                     return None
                 apply_outbound_mentions(content, self_user_id=self._user_id)
-                if _coordination_turn.get():
+                if _coordination_turn.get() == "task_persist":
+                    if not _public_inspection_reply.get() and "org.agentteams.approval" not in content:
+                        return None
+                    content.pop("m.relates_to", None)
+                elif _coordination_turn.get():
                     content["org.agentteams.progress_only"] = True
                     content["m.mentions"] = {"user_ids": []}
                     if isinstance(content.get("m.new_content"), dict):

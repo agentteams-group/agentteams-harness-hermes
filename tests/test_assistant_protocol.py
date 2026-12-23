@@ -41,6 +41,21 @@ def test_assistant_native_output_is_silent_but_approvals_remain_visible(monkeypa
     adapter._wrap_send_message_event()
 
     async def run():
+        token = module._coordination_turn.set("task_persist")
+        try:
+            send = adapter._client.send_message_event
+            assert await send("!task:test", "m.room.message", {"body":"checking"}) is None
+            sent.assert_not_awaited()
+            marker = module._public_inspection_reply.set(True)
+            try:
+                await send("!task:test", "m.room.message", {"msgtype":"m.text","body":"Check needed","m.relates_to":{"event_id":"$wake"}})
+                sent.assert_awaited_once()
+                assert "m.relates_to" not in sent.await_args.args[2]
+                sent.reset_mock()
+            finally:
+                module._public_inspection_reply.reset(marker)
+        finally:
+            module._coordination_turn.reset(token)
         token = module._coordination_turn.set("assistant_digest")
         try:
             assert await adapter._client.send_message_event("!assistant:test", "m.room.message", {"msgtype":"m.text","body":"No updates"}) is None

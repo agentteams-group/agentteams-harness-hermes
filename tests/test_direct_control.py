@@ -296,3 +296,49 @@ def test_task_supplement_is_claimed_before_native_steer(monkeypatch, recovery):
     else:
         assert asyncio.run(task_inputs.steer(adapter, entry)) is True
     assert order == (["claim", "steer"] if recovery == "resume" else ["claim"])
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX shell process groups")
+def test_image_interrupt_stops_shell_even_with_term_handler(tmp_path, monkeypatch):
+    """Exercise the same SDK patch as the image without modifying the host SDK."""
+    import importlib.util
+    import runpy
+    import shutil
+    import sys
+    import shlex
+    import time
+
+    from tools.environments import base, local
+
+    patch = runpy.run_path(str(Path(__file__).resolve().parents[1] / "scripts" /
+                               "patch-hermes-prompt-shell.py"))["patch"]
+    for module in (base, local):
+        shutil.copy(module.__file__, tmp_path)
+    patch(tmp_path)
+    patch(tmp_path)
+    for module in (base, local):
+        spec = importlib.util.spec_from_file_location(module.__name__, tmp_path / Path(module.__file__).name)
+        patched = importlib.util.module_from_spec(spec)
+        monkeypatch.setitem(sys.modules, module.__name__, patched)
+        spec.loader.exec_module(patched)
+
+    env = patched.LocalEnvironment()
+    started, after = tmp_path / "started", tmp_path / "after"
+    # The TERM handler deterministically exposes a race where sleep exits
+    # before the shell, allowing it to run the next command on interruption.
+    proc = env._run_bash(f"trap ':' TERM; touch {shlex.quote(str(started))}; "
+                         f"sleep 10; touch {shlex.quote(str(after))}")
+    try:
+        deadline = time.monotonic() + 5
+        while not started.exists() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert started.exists()
+        set_interrupt(True, thread_id=threading.get_ident())
+        result = env._wait_for_process(proc, timeout=5)
+        assert result["hermes_interrupted"]
+        assert proc.poll() is not None
+        assert not after.exists()
+    finally:
+        set_interrupt(False, thread_id=threading.get_ident())
+        if proc.poll() is None:
+            env._kill_process(proc)
