@@ -20,6 +20,19 @@ def isolated_runtime_projection(monkeypatch):
         yield
 
 
+def test_standalone_workspace_gets_reporting_rules_without_team_or_stale_identity(tmp_path):
+    runtime = tmp_path / 'runtime/runtime.yaml'
+    runtime.parent.mkdir()
+    runtime.write_text(yaml.safe_dump({'member': {'runtime': 'hermes', 'role': 'standalone'},
+                                       'desired': {'promptSource': 'workspace-v1'}}))
+    home = tmp_path / '.hermes'
+    bridge_openclaw_to_hermes(_make_openclaw_cfg(vision=False), home, soul='stale identity')
+    prompt = (home / 'SOUL.md').read_text()
+    assert 'agt time --room' in prompt and '--sender' in prompt
+    assert 'trusted Matrix' in prompt
+    assert 'stale identity' not in prompt
+
+
 def test_agent_approval_mode_maps_to_native_settings(tmp_path, monkeypatch):
     home = tmp_path / '.hermes'
     runtime = tmp_path / 'runtime/runtime.yaml'
