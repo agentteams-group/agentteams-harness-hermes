@@ -4,10 +4,16 @@ from contextvars import ContextVar
 from functools import wraps
 import json
 import logging
+import os
 import threading
 import time
 
 from run_progress import progress_text, progress_value as bounded
+
+try:
+    from run_file_activity import FileActivity
+except ImportError:  # Older Core build contexts
+    FileActivity = None
 
 current_progress = ContextVar('agentteams_matrix_progress', default=None)
 logger = logging.getLogger(__name__)
@@ -52,6 +58,7 @@ class MatrixProgress:
         self.loop = asyncio.get_running_loop()
         self.lock, self.reasoning_lock = asyncio.Lock(), threading.Lock()
         self.pending, self.calls, self.reasoning_text = [], {}, ''
+        self.files = FileActivity() if FileActivity else None
         self.children = {}
         self.child_count = 0
         self.reasoning_step, self.last_preview = 0, None
@@ -159,13 +166,21 @@ class MatrixProgress:
                         for i, row in enumerate(self.children.get(identity, []))]
             block.update(subagent_action='spawn_agent', subagents=children,
                          subagent_target='、'.join(child['task'][:80] for child in children[:4]))
-        await self.publish('tool:' + identity, block, segment=segment)
+        target = arguments.get('path') if name in {'write_file', 'patch'} and isinstance(arguments, dict) else None
+        await self.publish('tool:' + identity, block, segment=segment, target=target)
 
-    async def publish(self, key, block, *, segment=None):
+    async def publish(self, key, block, *, segment=None, target=None):
         async with self.lock:
             previous = self.calls.get(key)
             if block['type'] == 'tool_call':
                 block['started_at'] = previous['started_at'] if previous else int(time.time() * 1000)
+            if target and not previous and self.files and block.get('status') == 'running':
+                activity = await asyncio.to_thread(self.files.snapshot, target, os.getenv('TERMINAL_CWD'))
+                if activity:
+                    block['file_activity'] = activity
+            if previous and previous.get('file_activity'):
+                block['file_activity'] = previous['file_activity']
+                block['arguments'] = {'path': block['file_activity']['path']}
             content = {'msgtype': 'm.notice', 'body': block.get('tool_name') or '执行过程',
                        'org.agentteams.progress_only': True, 'm.mentions': {'user_ids': []},
                        'org.agentteams.run': {'version': '1', 'run_id': self.run_id, 'blocks': [block]}}
@@ -175,8 +190,12 @@ class MatrixProgress:
             if previous:
                 content = {**content, 'm.new_content': content,
                            'm.relates_to': {'rel_type': 'm.replace', 'event_id': previous['event_id']}}
+                if block.get("file_activity"):
+                    content.pop("org.agentteams.run", None)
             event_id = await self.send(self.room, content)
             self.calls.setdefault(key, {'event_id': event_id, 'started_at': block.get('started_at'), 'segment': segment})
+            if block.get('file_activity'):
+                self.calls[key]['file_activity'] = block['file_activity']
             self.calls[key]['status'] = block.get('status')
 
     async def finish(self, *, failed=False, cancelled=False):

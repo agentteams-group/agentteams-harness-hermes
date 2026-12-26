@@ -218,3 +218,20 @@ def test_automatic_compaction_uses_existing_run_and_hides_summary():
         assert [start["status"], end["status"]] == ["running", "succeeded"]
         assert "private" not in str(sent)
     asyncio.run(check())
+
+
+def test_write_target_persists_without_resending_arguments(monkeypatch):
+    monkeypatch.delenv("TERMINAL_CWD", raising=False)
+
+    async def check():
+        send = AsyncMock(return_value='$tool')
+        display = MatrixProgress(send, SimpleNamespace(message_id='$source', source=SimpleNamespace(chat_id='!task')))
+        block = dict(type='tool_call', tool_name='write_file', arguments={'content': 'example'})
+        await display.publish('tool:x', dict(block, status='running'), target='src/report')
+        await display.publish('tool:x', dict(block, status='succeeded'))
+        edit = send.await_args.args[1]
+        assert 'org.agentteams.run' not in edit
+        final = edit['m.new_content']['org.agentteams.run']['blocks'][0]
+        assert final['file_activity'] == final['arguments'] == {'path': 'src/report'}
+
+    asyncio.run(check())
