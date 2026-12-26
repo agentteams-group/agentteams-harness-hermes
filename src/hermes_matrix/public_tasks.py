@@ -206,6 +206,8 @@ class TaskTurn:
             from tools.terminal_tool import register_task_env_overrides, resolve_task_overrides
             if not task_id or task_id == "default":
                 raise RuntimeError("Task execution requires an isolated native terminal identity")
+            if self.progress is not None:
+                self.progress.task_output = receipt["outputDirectory"]
             previous = dict(resolve_task_overrides(task_id) or {})
             self.previous_io[task_id] = previous
             register_task_env_overrides(task_id, {**previous, "cwd": receipt["outputDirectory"]})

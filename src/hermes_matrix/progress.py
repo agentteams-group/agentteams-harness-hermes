@@ -117,18 +117,29 @@ class MatrixProgress:
 
     def tool_started(self, identity, name, arguments):
         self.finish_reasoning()
+        if name in ('terminal', 'write_file', 'patch') and hasattr(self.files, 'observe'):
+            self.files.observe(dict(tool_call_id=identity, status='running', arguments=arguments),
+                               getattr(self, 'task_output', None), command=name == 'terminal')
         self.submit(self.tool(identity, name, arguments, segment=self.supplement_id))
 
     def tool_completed(self, identity, name, arguments, result):
-        self.submit(self.tool(identity, name, arguments, result, finished=True))
+        paths = []
+        watch = getattr(self.files, 'observer', None)
+        if watch and identity in watch.active:
+            # Capture now. A subsequent tool can start before the event loop drains.
+            paths = watch.finish(identity, succeeded=True)
+        self.submit(self.tool(identity, name, arguments, result, finished=True, paths=paths))
 
-    async def tool(self, identity, name, arguments, result=None, *, finished=False, segment=None):
+    async def tool(self, identity, name, arguments, result=None, *, finished=False, segment=None, paths=None):
         from agent.display import _detect_tool_failure
         block = {'type': 'tool_call', 'tool_name': name, 'tool_call_id': identity,
                  'arguments': bounded(arguments or {}), 'status': 'running'}
         if finished:
             failed, _ = _detect_tool_failure(name, result)
             block.update(status='failed' if failed else 'succeeded', result=bounded(result), finished_at=int(time.time() * 1000))
+            if paths and not failed:
+                from run_file_activity import attach
+                attach(block, await asyncio.to_thread(self.files.snapshots, paths, self.task_output))
         if name == 'delegate_task' and (identity in self.children or (
                 isinstance(arguments, dict) and str(arguments.get('action') or 'spawn').strip().lower() == 'spawn')):
             if identity not in self.children and isinstance(arguments, dict):
@@ -175,7 +186,7 @@ class MatrixProgress:
             if block['type'] == 'tool_call':
                 block['started_at'] = previous['started_at'] if previous else int(time.time() * 1000)
             if target and not previous and self.files and block.get('status') == 'running':
-                activity = await asyncio.to_thread(self.files.snapshot, target, os.getenv('TERMINAL_CWD'))
+                activity = await asyncio.to_thread(self.files.snapshot, target, getattr(self, 'task_output', None) or os.getenv('TERMINAL_CWD'))
                 if activity:
                     block['file_activity'] = activity
             if previous and previous.get('file_activity'):
