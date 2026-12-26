@@ -218,3 +218,37 @@ def test_automatic_compaction_uses_existing_run_and_hides_summary():
         assert [start["status"], end["status"]] == ["running", "succeeded"]
         assert "private" not in str(sent)
     asyncio.run(check())
+
+
+def test_write_target_persists_without_resending_arguments(monkeypatch):
+    monkeypatch.delenv("TERMINAL_CWD", raising=False)
+
+    async def check():
+        send = AsyncMock(return_value='$tool')
+        display = MatrixProgress(send, SimpleNamespace(message_id='$source', source=SimpleNamespace(chat_id='!task')))
+        block = dict(type='tool_call', tool_name='write_file', arguments={'content': 'example'})
+        await display.publish('tool:x', dict(block, status='running'), target='src/report')
+        await display.publish('tool:x', dict(block, status='succeeded'))
+        edit = send.await_args.args[1]
+        assert 'org.agentteams.run' not in edit
+        final = edit['m.new_content']['org.agentteams.run']['blocks'][0]
+        assert final['file_activity'] == final['arguments'] == {'path': 'src/report'}
+
+    asyncio.run(check())
+
+
+def test_shell_capture_precedes_matrix_queue(tmp_path):
+    async def check():
+        send = AsyncMock(return_value='$start')
+        display = MatrixProgress(send, SimpleNamespace(message_id='$source', source=SimpleNamespace(chat_id='!task')))
+        display.task_output = tmp_path
+        with patch.dict('sys.modules', {'agent.display': SimpleNamespace(_detect_tool_failure=lambda *_: (False, None))}):
+            display.tool_started('cmd', 'terminal', {})
+            (tmp_path / 'actual').touch()
+            display.tool_completed('cmd', 'terminal', {}, '{}')
+            (tmp_path / 'later').touch()
+            await display.finish()
+        block = send.await_args_list[1].args[1]['m.new_content']['org.agentteams.run']['blocks'][0]
+        assert block['file_activity']['path'] == 'actual'
+        assert 'additional_files' not in block
+    asyncio.run(check())
