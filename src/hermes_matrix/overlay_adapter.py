@@ -1086,7 +1086,13 @@ class MatrixAdapter(_NativeMatrixAdapter):
             return None
 
         intent = "control" if (_is_commandish(body) or "com.agentteams.control" in source_content) else "message"
-        await self._accept_matrix_input(room_id, sender, event_id, source_content, intent)
+        key = await self._accept_matrix_input(room_id, sender, event_id, source_content, intent)
+        if key:
+            # Core retains task answers as context even when the decision was refused.
+            # Neither outcome should trigger a second turn in the native gateway.
+            from runtime_hitl import attention_answer
+            if attention_answer(source_content):
+                return None
 
         trace_event("message.received", room_id=room_id, event_id=event_id, sender=sender)
         body, is_dm, chat_type, thread_id, display_name, source = ctx
