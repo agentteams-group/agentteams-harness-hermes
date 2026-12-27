@@ -829,6 +829,9 @@ class MatrixAdapter(_NativeMatrixAdapter):
         return await self._client.send_message_event(
             RoomID(room_id), EventType.ROOM_MESSAGE,
             {"msgtype": "m.text", "body": text, APPROVAL_KEY: approval},
+            # Let mautrix retry a committed decision with the same transaction
+            # and encrypted body. Do not delay delivery of the initial prompt.
+            **({"retry_count": 2} if approval.get("status") in {"approved", "rejected", "cancelled", "expired"} else {}),
         )
 
     async def _send_exec_approval_prompt(self, prompt):
