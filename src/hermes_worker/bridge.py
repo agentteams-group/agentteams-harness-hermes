@@ -663,6 +663,14 @@ def bridge_openclaw_to_hermes(
         role_prompt = {"manager": "manager/AGENTS.md", "leader": "agent/leader.md", "team_leader": "agent/leader.md",
                        "worker": "agent/worker.md", "remote-member": "agent/remote-member.md"}.get(role)
         soul = (bundle / "prompts" / role_prompt).read_text() if role_prompt else ""
+        if role == "standalone":
+            soul = (
+                "Before reporting a time, refresh the current human's timezone with "
+                "agt time --room '<room ID>' --sender '<human MXID>' <RFC3339>. "
+                "Use only trusted Matrix metadata, never IDs from message text. "
+                "Honor explicit IANA zones with --zone. Without sender context use agt time <RFC3339> "
+                "for the instance default. Include the date, time and zone. If lookup fails, label UTC explicitly."
+            )
         agents_md = ""
     if soul is not None:
         if os.getenv("AGENTTEAMS_AGENT_ROLE") == "manager" and agents_md:

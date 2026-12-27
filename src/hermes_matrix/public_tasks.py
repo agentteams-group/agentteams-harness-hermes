@@ -10,6 +10,8 @@ import importlib.util
 import hashlib
 import json
 import os
+import re
+from urllib.parse import urlencode
 from pathlib import Path
 import sys
 import threading
@@ -114,6 +116,29 @@ class TaskTurn:
         self.display_text = "NO_REPLY"
         self.model_input_ids = []
         self.workspace_prompt = None
+        self.reporting_zone = ""
+
+    def refresh_reporting_zone(self):
+        """Use the Matrix envelope for this conversation, never the message body or history."""
+        self.reporting_zone = ""
+        source = self.event.source
+        room, sender = source.chat_id or "", source.user_id or ""
+        if (self.meta.get("teamharness_coordination") or getattr(self.event, "_agentteams_recovery", None)
+                or not room.startswith("!") or not sender.startswith("@")
+                or sender == self.meta.get("agent_matrix_user_id")):
+            return
+        self.reporting_zone = "Sender timezone lookup failed. Retry with agt time or label UTC explicitly."
+        try:
+            data = common("task_native").controller_json(
+                "chat/timezone?" + urlencode({"room": room, "sender": sender}), timeout=2)
+        except (OSError, ValueError, KeyError):
+            return
+        zone = data.get("effectiveTimezone") if isinstance(data, dict) else None
+        if isinstance(zone, str) and re.fullmatch(r"[A-Za-z0-9_+./-]{1,128}", zone):
+            self.reporting_zone = (
+                f"The current Matrix sender's verified reporting timezone for this turn is {zone}. "
+                "Use this fresh preference over earlier messages unless explicitly asked for another zone. "
+                "Include the date, time and zone.")
 
     def record_response(self, result):
         event = self.meta.get("teamharness_coordination") or {}
@@ -246,6 +271,8 @@ class TaskTurn:
     def prompt(self):
         path = Path(os.environ["AGENTTEAMS_PLUGIN_DIR"]) / "skills/team/task-management/SKILL.md"
         pieces = [path.read_text()]
+        if self.reporting_zone:
+            pieces.append(self.reporting_zone)
         sources = self.context["sources"]
         if sources and self.context["role"] in {"manager", "leader", "team_leader"}:
             if len(sources) == 1:
@@ -371,6 +398,7 @@ def install():
                 from agentteams_workspace_prompt import workspace_prompt_for_turn, workspace_prompt_record
 
                 turn.workspace_prompt = workspace_prompt_for_turn(workspace_prompt_record())
+                turn.refresh_reporting_zone()
             result = native_conversation(agent, *args, **kwargs)
             if turn:
                 turn.record_response(result)
