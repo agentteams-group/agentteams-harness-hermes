@@ -13,6 +13,33 @@ from tools import approval_context
 
 
 class NativeApprovalSmoke(unittest.IsolatedAsyncioTestCase):
+    async def test_terminal_receipt_reuses_matrix_transaction_after_transient_failure(self):
+        from aiohttp import web
+        from aiohttp.test_utils import TestServer
+        from mautrix.client import ClientAPI
+        from hermes_matrix.overlay_adapter import MatrixAdapter
+
+        attempts = []
+
+        async def receive(request):
+            attempts.append((request.path, await request.json()))
+            if len(attempts) == 1:
+                return web.json_response({"errcode": "M_UNKNOWN", "error": "offline"}, status=503)
+            return web.json_response({"event_id": "$receipt"})
+
+        app = web.Application()
+        app.router.add_put("/{path:.*}", receive)
+        async with TestServer(app) as server:
+            client = ClientAPI(base_url=str(server.make_url("/")), token="fixture")
+            self.addAsyncCleanup(client.api.session.close)
+            card = {"request_id": "r", "status": "approved"}
+            event = await MatrixAdapter._send_dashboard_approval(
+                SimpleNamespace(_client=client), "!room:test", "Approval approved", card)
+            self.assertEqual(event, "$receipt")
+            self.assertEqual(len(attempts), 2)
+            self.assertEqual(attempts[0], attempts[1])
+            self.assertEqual(attempts[0][1]["org.agentteams.approval"], card)
+
     async def test_native_approve_and_deny(self):
         for action, expected in [("approve", "once"), ("deny", "deny")]:
             sent = []
