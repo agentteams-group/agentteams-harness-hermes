@@ -235,6 +235,32 @@ class NativeSyncTests(unittest.IsolatedAsyncioTestCase):
         assert self.matrix.last_inputs[0]["input"]["type"] == raw["type"]
         assert self.matrix.last_inputs[0]["input"]["origin_server_ts"] == raw["origin_server_ts"]
 
+    async def test_task_answer_never_reaches_native_chat_after_context_admission(self):
+        from hermes_matrix.overlay_adapter import _NativeMatrixAdapter
+
+        del self.adapter.handle_message  # Exercise the overlay before the native gateway.
+        self.adapter._recover_tasks = AsyncMock()
+        self.adapter._pending_matrix_ready = True
+        self.adapter._pending_matrix = SimpleNamespace(live={}, drain=AsyncMock())
+        accepted, refused = event("$accepted"), event("$refused")
+        for raw in (accepted, refused):
+            raw["content"]["com.agentteams.answer"] = {
+                "kind": "ask_user", "agent_id": "@worker:test",
+                "confirmation_id": "attention:task:" + raw["event_id"][1:],
+                "responses": [{"id": "decision", "selected": ["yes"]}],
+            }
+
+        with patch.object(MatrixFixture, "prepare_input", WorkerMatrix.prepare_input), \
+                patch("runtime_hitl.consume_attention", side_effect=[True, False, None]) as consume, \
+                patch.object(_NativeMatrixAdapter, "handle_message", new_callable=AsyncMock) as chat:
+            with patch("hermes_matrix.public_tasks.retain_confirmed_handoffs"):
+                await self.absorb(response(accepted, refused, event("$ordinary")))
+            self.assertEqual(consume.call_count, 3)
+            self.assertEqual([i["intent"] for i in self.matrix.last_inputs], ["context", "context", "message"])
+            self.assertEqual(list(self.adapter._pending_matrix.live), [matrix_event_key("!room:test", "$ordinary")])
+            chat.assert_not_awaited()
+            self.assertEqual(await self.client.sync_store.get_next_batch(), "next")
+
     async def test_real_dispatch_retains_server_order_before_native_cursor(self):
         put = self.client.sync_store.put_next_batch
         async def native_put(token):
