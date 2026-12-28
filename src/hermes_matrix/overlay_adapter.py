@@ -882,6 +882,13 @@ class MatrixAdapter(_NativeMatrixAdapter):
             return cursor
         pending = getattr(self, "_pending_matrix", None)
         startup = pending is not None and not self._pending_matrix_ready
+        if startup:
+            from hermes_matrix.message_execution import native_gateway_restoring
+            # PendingInputs cannot dispatch during SDK restore. The batch is
+            # durable, but the handoff scan is not complete until we can drain.
+            shared.waiting_for_gateway = native_gateway_restoring(self)
+            if shared.waiting_for_gateway:
+                return cursor
         if pending is not None:
             await self._recover_tasks()
         if startup:
