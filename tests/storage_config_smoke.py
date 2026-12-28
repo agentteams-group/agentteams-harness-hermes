@@ -85,6 +85,10 @@ def consume(endpoint: str, generation: int) -> None:
 
 
 def run(args) -> None:
+    from smoke_images import ensure_image
+
+    ensure_image(args.storage_image)
+
     def docker(*command):
         return subprocess.check_output(["docker", *command], text=True).strip()
 
