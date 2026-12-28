@@ -32,16 +32,11 @@ def delivery_schema(tool):
     if "properties" not in params:
         return tool
     bound = {"workspaceDir"}
-    description = fn.get("description", "")
     if fn["name"] == ARTIFACT:
         bound.update({"target", "roomId", "parentEventId", "attachmentParentEventId",
                       "matrixAttachmentParentEventId", "replyRoute"})
-        description = ("Send a downloadable attachment in the current Matrix conversation. "
-                       "The room, reply event and workspace are already bound. "
-                       "Local paths and MEDIA tags in a text reply do not publish workspace files. "
-                       + description)
     props = {key: value for key, value in params["properties"].items() if key not in bound}
-    return {**tool, "function": {**fn, "description": description, "parameters": {**params, "properties": props}}}
+    return {**tool, "function": {**fn, "parameters": {**params, "properties": props}}}
 
 
 def native_file_tools(agent, tools):

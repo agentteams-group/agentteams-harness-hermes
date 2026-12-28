@@ -284,6 +284,6 @@ def test_ordinary_delivery_schema_only_advertises_caller_owned_fields(modules):
         turn.bind(agent, "ordinary", [])
         bound = agent.tools[0]["function"]
         assert set(bound["parameters"]["properties"]) == {"path", "filename"}
-        assert "current" in bound["description"] and "Publish." in bound["description"]
+        assert bound["description"] == tool["function"]["description"]
     assert agent.tools == [tool] and len(props) == 5
     assert tool["function"]["description"] == "Publish."
