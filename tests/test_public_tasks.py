@@ -224,3 +224,22 @@ def test_retry_only_silent_unsettled_closure(modules, kind, answer, receipt, ret
             phase.notify.assert_awaited_once_with("a" * 32, "$original", "retry")
         else:
             phase.notify.assert_not_awaited()
+
+
+def test_ordinary_files_use_native_tools_and_bound_room(modules):
+    source = event()
+    source._agentteams_message = object()
+    names = {public_tasks.ARTIFACT, public_tasks.FILE_SYNC}
+    tools = [{"function": {"name": name}} for name in names]
+    agent = SimpleNamespace(tools=tools, valid_tool_names=names)
+    with public_tasks.task_turn(source) as turn:
+        turn.bind(agent, "ordinary", [])
+        assert names <= agent.valid_tool_names
+        args = {"path": "result.pdf", "target": "room:!foreign:test", "workspaceDir": "/other"}
+        assert turn.file_arguments(public_tasks.ARTIFACT, args) == {
+            "path": "result.pdf", "target": "room:!room:test",
+            "roomId": "!room:test", "parentEventId": "$source"}
+        assert args["workspaceDir"] == "/other"
+    with public_tasks.task_turn(source, {"context": {"task": {"id": "t"}}}) as turn:
+        turn.bind(agent, "task", [])
+        assert public_tasks.FILE_SYNC not in agent.valid_tool_names

@@ -177,3 +177,17 @@ def test_media_caption_is_not_an_approval(monkeypatch):
             assert result is None
         else:
             assert result and caption in result[0]
+
+
+def test_live_cached_document_is_not_advertised_as_inline(monkeypatch):
+    module, native = _load_overlay_with_fake_gateway(monkeypatch)
+    adapter = object.__new__(module.MatrixAdapter)
+
+    async def build(*args, **kwargs):
+        return types.SimpleNamespace(text="Read the report", media_urls=["/cache/report.csv"])
+
+    monkeypatch.setattr(native, "_build_inbound_event", build)
+    event = asyncio.run(adapter._build_inbound_event(
+        "!room", "@alice:test", "$csv", "Read the report", {"filename": "data.csv"}, {},
+        media_msgtype="m.file"))
+    assert event.media_text_inlined == [False]

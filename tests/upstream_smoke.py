@@ -141,6 +141,14 @@ def main() -> None:
         discover_plugins()
         entry = platform_registry.get("matrix")
         assert entry is not None and entry.adapter_factory is MatrixAdapter, entry
+        from cron.scheduler_delivery import _get_home_target_chat_id
+        from gateway.config import Platform
+        from hermes_worker.worker import _worker_gateway_config
+        with patch.dict(os.environ, {"MATRIX_HOME_ROOM": "!personal:matrix.invalid"}):
+            assert load_gateway_config().platforms[Platform.MATRIX].home_channel.chat_id == "!personal:matrix.invalid"
+            personal = _worker_gateway_config().platforms[Platform.MATRIX]
+            assert personal.home_channel is None and personal.gateway_restart_notification
+            assert _get_home_target_chat_id("matrix") == "!personal:matrix.invalid"
         gateway = load_gateway_config()
         assert any(str(getattr(k, "value", k)) == "matrix" and v.enabled
                    for k, v in gateway.platforms.items()), gateway.platforms

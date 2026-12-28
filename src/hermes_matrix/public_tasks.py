@@ -18,7 +18,9 @@ import threading
 
 current_turn = ContextVar("agentteams_public_task_turn", default=None)
 TASK_TOOL = "mcp__teamharness__task"
-LEGACY_TASK_TOOLS = {"mcp__teamharness__" + name for name in ("taskflow", "projectflow", "filesync")}
+LEGACY_TASK_TOOLS = {"mcp__teamharness__" + name for name in ("taskflow", "projectflow")}
+FILE_SYNC = "mcp__teamharness__filesync"
+ARTIFACT = "mcp__teamharness__artifact"
 
 
 def is_canonical_task_call(call):
@@ -175,6 +177,23 @@ class TaskTurn:
             metadata["execution_generation"] = generation
         return metadata
 
+    @property
+    def ordinary_files(self):
+        return (getattr(self.event, "_agentteams_message", None) is not None
+                and not self.meta.get("teamharness_coordination")
+                and not (self.context.get("context") or {}).get("task")
+                and not any(self.context.get(key) for key in ("execution", "planning", "review", "completion")))
+
+    def file_arguments(self, name, arguments):
+        # Bind the same trusted Matrix source used by Task creation. Keep the
+        # native MCP handler for approval, delivery and outcome recording.
+        args = dict(arguments)
+        args.pop("workspaceDir", None)
+        if name == ARTIFACT:
+            args.update(target="room:" + self.context["sourceRoom"], roomId=self.context["sourceRoom"],
+                        parentEventId=self.context["sourceEvent"])
+        return args
+
     def bind(self, agent, task_id, messages):
         if self.bound:
             return
@@ -219,7 +238,10 @@ class TaskTurn:
             agent.tool_progress_callback = native_progress
         schema = common("task_native").invoke({"operation": "schema", "role": self.context["role"]})
         self.previous_tools = (agent, agent.tools, agent.valid_tool_names)
-        tools = [tool for tool in agent.tools if tool.get("function", {}).get("name") not in LEGACY_TASK_TOOLS | {TASK_TOOL}]
+        hidden = LEGACY_TASK_TOOLS | {TASK_TOOL}
+        if not self.ordinary_files:
+            hidden.add(FILE_SYNC)
+        tools = [tool for tool in agent.tools if tool.get("function", {}).get("name") not in hidden]
         if self.context.get("review") or self.context.get("completion") or self.context.get("planning"):
             tools = []
         tools.append({"type": "function", "function": {"name": TASK_TOOL,
@@ -473,6 +495,8 @@ def install():
                 and function_name == "mcp__teamharness__message" and isinstance(arguments, dict)
                 and arguments.get("target") == "room:" + turn.context["sourceRoom"]):
             arguments = {**arguments, "replyToEventId": turn.context["sourceEvent"]}
+        if turn and turn.ordinary_files and function_name in (ARTIFACT, FILE_SYNC) and isinstance(arguments, dict):
+            arguments = turn.file_arguments(function_name, arguments)
         if turn and function_name == TASK_TOOL:
             try:
                 return turn.invoke(arguments)

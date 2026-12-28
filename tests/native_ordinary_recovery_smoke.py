@@ -221,6 +221,95 @@ class OrdinaryTests(unittest.IsolatedAsyncioTestCase):
         self.adapter._dispatch_coordination.assert_not_awaited()
 
     async def test_quiet_start_builds_native_session_from_current_checkpoint(self):
+        await self._quiet_start()
+
+    async def test_quiet_start_recovers_document_before_admission(self):
+        from gateway.platforms.event import MessageType
+        self.entry["input"]["content"] = {
+            "msgtype": "m.file", "body": "Read the ID and name the output report.csv",
+            "filename": "sales.csv", "url": "mxc://test/sales",
+            "info": {"mimetype": "text/csv", "size": 8},
+        }
+        self.client.download_media = AsyncMock(return_value=b"id\n1234\n")
+        event = await self._quiet_start(media=True)
+        self.assertEqual(event.message_type, MessageType.DOCUMENT)
+        self.assertEqual(event.media_types, ["text/csv"])
+        from gateway.run_inbound import GatewayInboundMixin
+        note = GatewayInboundMixin._prepend_inbound_document_notes(event, event.text)
+        self.assertIn("not inlined", note)
+        self.assertNotIn("included below", note)
+        self.assertIn("report.csv", event.text)
+        self.assertNotIn("mxc://", event.text)
+        self.client.download_media.assert_awaited_once_with("mxc://test/sales")
+
+    async def test_recovered_media_preserves_native_decryption_and_download_limits(self):
+        from gateway.config import PlatformConfig
+        from gateway.platforms.event import MessageEvent, MessageType
+        from hermes_matrix.overlay_adapter import MatrixAdapter
+        from mautrix.crypto.attachments import encrypt_attachment
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {"HERMES_HOME": tmp}):
+            adapter = MatrixAdapter(PlatformConfig(enabled=True))
+            adapter._client = self.client
+            raw = b"hello from an encrypted document"
+            ciphertext, metadata = encrypt_attachment(raw)
+            self.client.download_media = AsyncMock(return_value=ciphertext)
+            content = {"msgtype": "m.file", "body": "Read this", "filename": "example.txt",
+                       "file": {**metadata.serialize(), "url": "mxc://test/secret"}}
+            event = MessageEvent(text="", message_id="$file")
+            await adapter.restore_media(event, content)
+            self.assertEqual(event.message_type, MessageType.DOCUMENT)
+            self.assertEqual(event.text, "Read this")
+            self.assertEqual(Path(event.media_urls[0]).read_bytes(), raw)
+            self.client.download_media.reset_mock()
+            for invalid in ({"url": "https://example.org/blocked"},
+                            {"url": "mxc://test/big", "info": {"size": adapter._max_media_bytes + 1}},
+                            {"file": {"url": "https://example.org/blocked"}}):
+                with self.assertRaises(RecoveryConflict):
+                    await adapter.restore_media(event, {"msgtype": "m.file", **invalid})
+            self.client.download_media.assert_not_awaited()
+            self.client.download_media.return_value = None
+            with self.assertRaises(RecoveryConflict):
+                await adapter.restore_media(event, content)
+            adapter._vision_enabled = False
+            image = MessageEvent(text="", message_id="$image")
+            await adapter.restore_media(image, {"msgtype": "m.image", "body": "save as out.png"})
+            self.assertIn("save as out.png", image.text)
+            self.assertEqual(image.message_type, MessageType.TEXT)
+            self.assertFalse(image.media_urls)
+            self.client.download_media.assert_awaited_once()
+
+    async def test_fresh_session_restores_verified_prior_request_and_reply(self):
+        from worker_matrix_state import matrix_event_key
+        room, sender = "!room:test", "@person:test"
+        def text(eid, user, body, **extra):
+            return {"room_id": room, "event_id": eid, "type": "m.room.message", "sender": user,
+                    "origin_server_ts": 1, "content": {"msgtype": "m.text", "body": body, **extra}}
+        request = text("$request", sender, "Use Juniper by default")
+        reply = text("$reply", "@worker:test", "READY", **{"m.relates_to": {"m.in_reply_to": {"event_id": "$request"}}})
+        other = text("$other", "@other:test", "Other sender")
+        thread = text("$thread", sender, "Different thread", **{"m.relates_to": {"rel_type": "m.thread", "event_id": "$topic"}})
+        self.client.crypto = None
+        self.client.api = SimpleNamespace(request=AsyncMock(return_value={
+            "event": text("$source", sender, "go"), "events_before": [
+                text("$forged", sender, "Changed"), thread, other, reply, request]}))
+        earlier = {}
+        for source in (request, other, thread):
+            eid = source["event_id"]
+            earlier[matrix_event_key(room, eid)] = dict(self.entry, event_id=eid, input=source)
+        earlier[matrix_event_key(room, "$request")]["execution"] = {"checkpoint": {"delivery": "delivered",
+            "reply_event": "$reply", "result": {"sha256": hashlib.sha256(b"READY").hexdigest()}}}
+        self.matrix.input.side_effect = lambda k: self.entry if k == self.key else earlier.get(k)
+        self.matrix.batch_enabled = False
+        with patch("hermes_matrix.message_execution.requires_room_history", return_value=True):
+            event = await self._quiet_start(context=True)
+        self.assertIn("Use Juniper by default", event.text)
+        self.assertIn("READY", event.text)
+        self.assertNotIn("Changed", event.text)
+        self.assertNotIn("Different thread", event.text)
+        self.assertNotIn("Other sender", event.text)
+        self.assertTrue(event.text.endswith("go"))
+
+    async def _quiet_start(self, media=False, context=False):
         from gateway.config import GatewayConfig, PlatformConfig
         from gateway.run import GatewayRunner
         from gateway.session import SessionStore
@@ -248,16 +337,28 @@ class OrdinaryTests(unittest.IsolatedAsyncioTestCase):
             self.matrix.recovery.process = "process"
             claim = {**self.saved, "recovery": "resume", "checkpoint_digest": "current",
                      "resume_text": "Step one verified. Continue at two."}
-            claim["execution"] = {"generation": 2, "checkpoint": {"version": 2}}
+            claim["execution"] = {**self.identity, "checkpoint": {"version": 2}}
             self.matrix.message.return_value = self.matrix.message_claim.return_value = self.matrix.message_current.return_value = claim
             view = {"runtime": "hermes", "instance_id": "container", "generation": 2,
                     "checkpoint_version": 2, "checkpoint_digest": "current", "config_generation": 3,
                     "etag": "", "cache": None, "compatible": False}
             self.matrix.recovery.request.return_value = view
+            if context:
+                adapter._shared_sync = SimpleNamespace(prompt_inputs=None)
+                claim["execution"]["checkpoint"] = None
+                claim["resume_text"] = "go"
             await ordinary.drain()
             self.assertEqual(len(admitted), 1)
             first = admitted[-1]
             self.assertEqual(first.message_id, "$source")
+            if context:
+                return first
+            if media:
+                self.assertEqual(len(first.media_urls), 1)
+                path = Path(first.media_urls[0])
+                self.assertTrue(path.name.endswith("sales.csv"))
+                self.assertEqual(path.read_bytes(), b"id\n1234\n")
+                return first
             self.assertEqual(first.text, claim["resume_text"])
             self.assertFalse(first.allow_gateway_control)
             self.assertFalse(first.internal)

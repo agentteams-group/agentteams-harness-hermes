@@ -1127,6 +1127,43 @@ class MatrixAdapter(_NativeMatrixAdapter):
         # Native mention gating precedes input admission and persistence.
         # Managed reads come from actual persisted SDK rows, never this gate.
 
+    async def restore_media(self, event, content):
+        """Rehydrate an already admitted Matrix event without replaying the live ingress hooks."""
+        from task_recovery import RecoveryConflict
+
+        kind = content["msgtype"]
+        body = content.get("body") or ""
+        if (content.get("m.relates_to") or {}).get("m.in_reply_to"):
+            from plugins.platforms.matrix.adapter import _strip_reply_fallback
+            body = _strip_reply_fallback(body)
+        if kind == "m.image" and not self._vision_enabled:
+            event.text = f"[User sent an image (current model does not support image input): {body or 'image'}]"
+            return
+
+        name = content.get("filename")
+        if not isinstance(name, str) or not name:
+            name = body
+            if kind == "m.image":
+                body = _normalize_image_body(body)
+        elif body == name:
+            body = ""
+
+        # Use only Matrix media and the native authenticated cache, never a model-side URL fallback.
+        info = content.get("info") or {}
+        encrypted = content.get("file")
+        url = (encrypted if encrypted is not None else content).get("url")
+        if not isinstance(url, str) or not url.startswith("mxc://") or int(info.get("size") or 0) > self._max_media_bytes:
+            raise RecoveryConflict("Invalid Matrix attachment")
+        msg_type, mime, voice = self._classify_inbound_media(kind, info.get("mimetype", ""), content)
+        path = await self._download_and_cache_media(url, event.message_id, encrypted, msg_type, mime, voice, name)
+        if not path or not Path(path).is_file() or Path(path).stat().st_size > self._max_media_bytes:
+            raise RecoveryConflict("Matrix attachment unavailable")
+        event.text = body
+        event.message_type = msg_type
+        event.media_urls = [str(path)]
+        event.media_types = [mime]
+        event.media_text_inlined = [False]
+
     async def _handle_media_message(
         self,
         room_id: str,
@@ -1223,6 +1260,10 @@ class MatrixAdapter(_NativeMatrixAdapter):
         event = await super()._build_inbound_event(
             room_id, sender, event_id, body, source_content, relates_to, ctx=ctx, **extra,
         )
+        # Matrix caches documents. Without this flag the SDK tells the model
+        # that text files are inline, even when only the local path is present.
+        if event is not None and extra.get("media_msgtype") == "m.file" and getattr(event, "media_urls", None):
+            event.media_text_inlined = [False] * len(event.media_urls)
         # A distinct filename is stronger evidence than the SDK's filename
         # heuristic. Preserve the admitted caption, never a quoted reply prefix.
         name = source_content.get("filename")

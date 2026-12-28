@@ -21,7 +21,8 @@ def test_model_sdk_is_loaded_before_accepting_matrix_input(monkeypatch, tmp_path
         order.append("gateway")
 
     monkeypatch.setattr(importlib, "import_module", load)
-    monkeypatch.setitem(sys.modules, "gateway.config", SimpleNamespace(load_gateway_config=dict))
+    monkeypatch.setitem(sys.modules, "gateway.config", SimpleNamespace(
+        Platform=SimpleNamespace(MATRIX="matrix"), load_gateway_config=lambda: SimpleNamespace(platforms={})))
     monkeypatch.setitem(sys.modules, "gateway.run", SimpleNamespace(start_gateway=start))
     worker = Worker.__new__(Worker)
     worker._hermes_home = tmp_path

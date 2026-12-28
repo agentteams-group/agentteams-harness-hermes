@@ -49,6 +49,18 @@ console = Console()
 logger = logging.getLogger(__name__)
 
 
+def _worker_gateway_config():
+    from gateway.config import Platform, load_gateway_config
+    config = load_gateway_config()
+    # The provisioned personal room is a cron destination, not the container
+    # operator's broadcast channel. Keep MATRIX_HOME_ROOM for cron delivery
+    # and leave active-session interruption notices and custom rooms intact.
+    matrix = config.platforms.get(Platform.MATRIX)
+    if matrix and matrix.home_channel and matrix.home_channel.chat_id == os.getenv("MATRIX_HOME_ROOM"):
+        matrix.home_channel = None
+    return config
+
+
 class Worker:
     """Owns the lifecycle of one hermes worker process."""
 
@@ -194,13 +206,12 @@ class Worker:
     async def _run_hermes_gateway(self) -> None:
         # Imports are deferred so that earlier setup (env, HERMES_HOME) is
         # already in place when hermes-agent's modules read it at import time.
-        from gateway.config import load_gateway_config
         from gateway.run import start_gateway
 
         # Hermes lazily imports the OpenAI-compatible client on the first
         # turn. Load only the SDK here, after telemetry and env setup.
         await asyncio.to_thread(importlib.import_module, "openai")
-        gw_config = load_gateway_config()
+        gw_config = _worker_gateway_config()
         console.print(
             f"[bold green]Starting hermes gateway "
             f"(home={self._hermes_home})[/bold green]"
