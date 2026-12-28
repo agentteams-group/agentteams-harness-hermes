@@ -243,3 +243,31 @@ def test_ordinary_files_use_native_tools_and_bound_room(modules):
     with public_tasks.task_turn(source, {"context": {"task": {"id": "t"}}}) as turn:
         turn.bind(agent, "task", [])
         assert public_tasks.FILE_SYNC not in agent.valid_tool_names
+
+
+@pytest.mark.parametrize("allowed", [True, False])
+def test_ordinary_files_preserve_native_session_scope(modules, monkeypatch, allowed):
+    source = event()
+    source._agentteams_message = object()
+    def definition(name):
+        return {"type": "function", "function": {"name": name, "parameters": {"type": "object"}}}
+    bridge = [definition("tool_search"), definition("tool_call"), definition(public_tasks.FILE_SYNC)]
+    artifact = definition(public_tasks.ARTIFACT)
+    agent = SimpleNamespace(tools=bridge, valid_tool_names=set(), enabled_toolsets=["matrix"],
+                            disabled_toolsets=["custom"])
+    def catalog(**kw):
+        assert kw == dict(enabled_toolsets=["matrix"], disabled_toolsets=["custom"],
+                          quiet_mode=True, skip_tool_search_assembly=True)
+        return [definition("mcp__custom__other"), definition(public_tasks.FILE_SYNC)] + ([artifact] if allowed else [])
+    monkeypatch.setitem(sys.modules, "model_tools", SimpleNamespace(get_tool_definitions=catalog))
+    with public_tasks.task_turn(source) as turn:
+        turn.bind(agent, "ordinary", [])
+        assert (artifact in agent.tools) is allowed
+        assert (public_tasks.ARTIFACT in agent.valid_tool_names) is allowed
+        assert "mcp__custom__other" not in agent.valid_tool_names
+        assert sum(t["function"]["name"] == public_tasks.FILE_SYNC for t in agent.tools) == 1
+    assert agent.tools is bridge
+    with public_tasks.task_turn(source, {"context": {"task": {"id": "t"}}}) as turn:
+        turn.bind(agent, "formal", [])
+        assert public_tasks.ARTIFACT not in agent.valid_tool_names
+        assert public_tasks.FILE_SYNC not in agent.valid_tool_names

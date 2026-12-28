@@ -23,6 +23,21 @@ FILE_SYNC = "mcp__teamharness__filesync"
 ARTIFACT = "mcp__teamharness__artifact"
 
 
+def native_file_tools(agent, tools):
+    """Expose the two authorized delivery schemas even when Hermes defers MCP discovery."""
+    visible = {item.get("function", {}).get("name") for item in tools}
+    missing = {ARTIFACT, FILE_SYNC} - visible
+    if not missing or "tool_search" not in visible:
+        return []
+    import model_tools
+    # Use the same filtered catalog as Hermes' tool_search. Never manufacture
+    # a schema for a disabled server or cache it across turns.
+    catalog = model_tools.get_tool_definitions(
+        enabled_toolsets=agent.enabled_toolsets, disabled_toolsets=agent.disabled_toolsets,
+        quiet_mode=True, skip_tool_search_assembly=True)
+    return [item for item in catalog if item["function"]["name"] in missing]
+
+
 def is_canonical_task_call(call):
     if call.function.name == TASK_TOOL:
         return True
@@ -242,6 +257,8 @@ class TaskTurn:
         if not self.ordinary_files:
             hidden.add(FILE_SYNC)
         tools = [tool for tool in agent.tools if tool.get("function", {}).get("name") not in hidden]
+        if self.ordinary_files:
+            tools.extend(native_file_tools(agent, tools))
         if self.context.get("review") or self.context.get("completion") or self.context.get("planning"):
             tools = []
         tools.append({"type": "function", "function": {"name": TASK_TOOL,
