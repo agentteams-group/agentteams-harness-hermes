@@ -23,7 +23,9 @@ WORKSPACE = "/root/agentteams-fs/agents/upgrade-worker"
 
 
 def docker(*args):
-    return subprocess.check_output(["docker", *args], text=True, stderr=subprocess.STDOUT).strip()
+    # Keep both log streams for readiness checks. Surface startup errors directly.
+    stderr = None if args[0] == "run" else subprocess.STDOUT
+    return subprocess.check_output(["docker", *args], text=True, stderr=stderr).strip()
 
 
 def request(url, data=None, token=None, method=None):
@@ -162,6 +164,11 @@ async def decrypt():
 
 
 def run(args):
+    from smoke_images import ensure_image
+
+    ensure_image(args.infra_image)
+    ensure_image(args.old_image)
+
     prefix = "hermes-upgrade-" + uuid.uuid4().hex[:8]
     network = prefix + "-net"
     names = {name: prefix + "-" + name for name in ("matrix", "minio", "fixture", "old", "new")}
