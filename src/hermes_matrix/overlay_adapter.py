@@ -47,6 +47,7 @@ from hermes_matrix.policies import (
 logger = logging.getLogger(__name__)
 _public_inspection_reply = ContextVar("agentteams_public_inspection_reply", default=False)
 _coordination_turn = ContextVar("agentteams_task_notification", default=False)
+_media_filename = ContextVar("agentteams_media_filename", default=None)
 _matrix_source_event = ContextVar("agentteams_matrix_source", default=None)
 try:
     from runtime_observability import event as trace_event
@@ -1058,7 +1059,8 @@ class MatrixAdapter(_NativeMatrixAdapter):
         if not self._dual_allow.permits(sender, is_dm=is_dm):
             return None
 
-        if await self._dashboard_approvals.answer(room_id, sender, body,
+        media = source_content.get("msgtype") in {"m.image", "m.file"}
+        if not media and await self._dashboard_approvals.answer(room_id, sender, body,
                 content=source_content, agent_id=self._user_id,
                 before_answer=lambda: self._accept_matrix_input(room_id, sender, event_id, source_content, "control")):
             return None
@@ -1088,7 +1090,8 @@ class MatrixAdapter(_NativeMatrixAdapter):
                 self._history.record(room_id, display, history_body, event_id)
             return None
 
-        intent = "control" if (_is_commandish(body) or "com.agentteams.control" in source_content) else "message"
+        command = not media and _is_commandish(body)
+        intent = "control" if (command or "com.agentteams.control" in source_content) else "message"
         key = await self._accept_matrix_input(room_id, sender, event_id, source_content, intent)
         if key:
             # Core retains task answers as context even when the decision was refused.
@@ -1102,7 +1105,7 @@ class MatrixAdapter(_NativeMatrixAdapter):
         if is_dm:
             return body, is_dm, chat_type, thread_id, display_name, source
 
-        if _is_commandish(body):
+        if command:
             # Match copaw: slash commands do not receive a history prefix and
             # should clear any accumulated unmentioned context.
             self._history.clear(room_id)
@@ -1183,36 +1186,51 @@ class MatrixAdapter(_NativeMatrixAdapter):
                 await self.handle_message(msg_event)
             return
 
-        if msgtype == "m.image":
-            normalized_content = dict(source_content)
-            normalized_body = _normalize_image_body(
-                source_content.get("body", "") or ""
-            )
-            if normalized_body != (source_content.get("body", "") or ""):
-                logger.debug(
-                    "Matrix: stripping transport filename from inbound image body %r",
-                    source_content.get("body", ""),
-                )
-                normalized_content["body"] = normalized_body
+        name = source_content.get("filename")
+        explicit = msgtype in {"m.image", "m.file"} and isinstance(name, str) and bool(name)
+        body = source_content.get("body") or ""
+        if explicit:
+            # Keep the transport filename out of the user instruction.
+            if body == name:
+                source_content = {**source_content, "body": ""}
+        elif msgtype == "m.image":
+            source_content = {**source_content, "body": _normalize_image_body(body)}
+
+        # The native cache hook receives only body. Bind the filename to this
+        # event and async task without changing the text used for mention gating.
+        token = _media_filename.set((event_id, name) if explicit else None)
+        try:
             await super()._handle_media_message(
-                room_id,
-                sender,
-                event_id,
-                event_ts,
-                normalized_content,
-                relates_to,
-                msgtype,
+                room_id, sender, event_id, event_ts, source_content, relates_to, msgtype,
                 mention_claimed=mention_claimed,
             )
-            return
+        finally:
+            _media_filename.reset(token)
 
-        await super()._handle_media_message(
-            room_id,
-            sender,
-            event_id,
-            event_ts,
-            source_content,
-            relates_to,
-            msgtype,
-            mention_claimed=mention_claimed,
+    async def _download_and_cache_media(
+        self, url, event_id, encrypted_file, msg_type, media_type, is_voice_message, body,
+    ):
+        bound = _media_filename.get()
+        if bound and bound[0] == event_id:
+            body = bound[1]
+        return await super()._download_and_cache_media(
+            url, event_id, encrypted_file, msg_type, media_type, is_voice_message, body,
         )
+
+    async def _build_inbound_event(
+        self, room_id, sender, event_id, body, source_content, relates_to, ctx=None, **extra,
+    ):
+        event = await super()._build_inbound_event(
+            room_id, sender, event_id, body, source_content, relates_to, ctx=ctx, **extra,
+        )
+        # A distinct filename is stronger evidence than the SDK's filename
+        # heuristic. Preserve the admitted caption, never a quoted reply prefix.
+        name = source_content.get("filename")
+        if (event is not None and ctx and extra.get("media_msgtype") in {"m.image", "m.file"}
+                and isinstance(name, str) and name and body != name and not event.text):
+            caption = ctx[0]
+            if relates_to.get("m.in_reply_to"):
+                from plugins.platforms.matrix.adapter import _strip_reply_fallback
+                caption = _strip_reply_fallback(caption)
+            event.text = caption
+        return event

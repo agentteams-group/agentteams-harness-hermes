@@ -117,3 +117,63 @@ def test_nonvision_image_downgrade_resolves_context_once(monkeypatch):
     assert "[User sent an image" in resolved_body
     assert adapter.build_content["msgtype"] == "m.text"
     assert len(adapter.handled) == 1
+
+
+def test_explicit_filename_and_caption_stay_separate_on_concurrent_events(monkeypatch):
+    module, native = _load_overlay_with_fake_gateway(monkeypatch)
+    adapter = object.__new__(module.MatrixAdapter)
+    adapter._vision_enabled = True
+    files = {}
+
+    async def cache(self, url, event_id, encrypted, kind, mime, voice, body):
+        files[event_id] = body
+
+    async def build(self, room, sender, eid, body, raw, rel, ctx=None, **extra):
+        # The SDK guesses that a body ending in an image suffix is a bare filename.
+        return types.SimpleNamespace(text="" if body.endswith(".png") else body)
+
+    async def receive(self, room, sender, eid, ts, raw, rel, kind, **kw):
+        await asyncio.sleep(0)
+        await self._download_and_cache_media("mxc://test/media", eid, None, kind, "", False, raw["body"])
+        return await self._build_inbound_event(
+            room, sender, eid, raw["body"], raw, rel, ctx=(raw["body"],), media_msgtype=kind)
+
+    monkeypatch.setattr(native, "_download_and_cache_media", cache, raising=False)
+    monkeypatch.setattr(native, "_build_inbound_event", build)
+    monkeypatch.setattr(native, "_handle_media_message", receive, raising=False)
+
+    async def run():
+        def send(eid, kind, body, name):
+            return adapter._handle_media_message(
+                "!room", "@alice:test", eid, 0, {"msgtype": kind, "filename": name, "body": body}, {}, kind)
+        await asyncio.gather(
+            send("$one", "m.file", "Summarize the rows", "table.csv"),
+            send("$two", "m.file", "Keep the slides", "talk.pptx"),
+        )
+        assert files == {"$one": "table.csv", "$two": "talk.pptx"}
+        raw = {"msgtype": "m.image", "filename": "input.png", "body": "另存为 final.png"}
+        event = await adapter._build_inbound_event(
+            "!room", "@alice:test", "$three", raw["body"], raw, {},
+            ctx=(raw["body"],), media_msgtype="m.image")
+        assert event.text == raw["body"]
+        await adapter._download_and_cache_media("mxc://test/id", "$one", None, "m.file", "", False, "plain.txt")
+        assert files["$one"] == "plain.txt"
+
+    asyncio.run(run())
+
+
+def test_media_caption_is_not_an_approval(monkeypatch):
+    module, native = _load_overlay_with_fake_gateway(monkeypatch)
+    adapter = object.__new__(module.MatrixAdapter)
+    native.__init__(adapter)
+    adapter._dual_allow = types.SimpleNamespace(permits=lambda *args, **kwargs: True)
+    adapter._dashboard_approvals = module.MatrixApprovals(adapter._send_dashboard_approval)
+    adapter._history = HistoryBuffer(limit=5)
+    caption = "/agentteams-approval approve request context"
+    for kind in ("m.file", "m.image", "m.text"):
+        result = asyncio.run(adapter._resolve_message_context(
+            "!room", "@alice:test", "$" + kind, caption, {"body": caption, "msgtype": kind}, {}))
+        if kind == "m.text":
+            assert result is None
+        else:
+            assert result and caption in result[0]

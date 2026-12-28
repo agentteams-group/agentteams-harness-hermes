@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import inspect
 import os
 import shutil
@@ -11,6 +12,38 @@ import yaml
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
+
+
+async def check_media(adapter):
+    """Use the pinned Matrix SDK for caching and caption extraction, without a server."""
+    png = base64.b64decode(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIW2NkYGD4DwABBAEAHnOcQAAAAABJRU5ErkJggg==")
+    adapter._vision_enabled = True
+    adapter._require_mention = False
+    adapter._client = SimpleNamespace(download_media=AsyncMock(side_effect=[b"order,amount", png]))
+    adapter._mxc_to_http = lambda url: ""
+    adapter.handle_message = AsyncMock()
+
+    async def admitted(room, sender, eid, body, content, relates, **kwargs):
+        return body, True, "dm", None, "alice", SimpleNamespace(chat_id=room, user_id=sender)
+
+    adapter._resolve_message_context = admitted
+    for kind, name, caption, mime in (
+        ("m.file", "orders.csv", "Summarize the attached orders", "text/csv"),
+        ("m.image", "original.png", "另存为 final.png", "image/png"),
+    ):
+        content = {"msgtype": kind, "body": caption, "filename": name,
+                   "url": "mxc://matrix.invalid/file", "info": {"mimetype": mime}}
+        await adapter._handle_media_message("!room", "@alice:matrix.invalid", "$" + name,
+                                            0.0, content, {}, kind)
+        event = adapter.handle_message.await_args.args[0]
+        assert event.text == caption
+        path = Path(event.media_urls[0])
+        if kind == "m.file":
+            assert path.name.endswith("_" + name) and path.read_bytes() == b"order,amount"
+        else:
+            assert path.read_bytes() == png
+    assert adapter.handle_message.await_count == 2
 
 
 def main() -> None:
@@ -123,6 +156,7 @@ def main() -> None:
             await adapter._client.send_message_event("!room", "m.room.message", content)
             assert "@alice:matrix.invalid" in content["m.mentions"]["user_ids"]
             assert sent.await_count == 1
+            await check_media(adapter)
 
         asyncio.run(check_mentions())
     print(f"PASS: {tag}, Worker model reconstruction/SDK readback, gateway config, native Matrix interfaces, plugin discovery, mocked reconnect and mentions (no model/Task execution)")
