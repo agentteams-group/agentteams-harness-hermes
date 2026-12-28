@@ -39,6 +39,7 @@ def test_reporting_zone_is_fresh_per_turn_and_uses_transport_identity(modules, m
         turn.refresh_reporting_zone()
         assert zone in turn.prompt()
         assert "when reporting a time" in turn.prompt()
+        assert "unless the user specifies an output format" in turn.prompt()
     assert calls == ["chat/timezone?room=%21room%3Atest&sender=%40human%3Atest"] * 2
     turn.refresh_reporting_zone()
     assert "America/New_York" not in turn.prompt()

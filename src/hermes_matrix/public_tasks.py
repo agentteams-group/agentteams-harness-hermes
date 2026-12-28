@@ -171,7 +171,7 @@ class TaskTurn:
             self.reporting_zone = (
                 f"The current Matrix sender's verified reporting timezone for this turn is {zone}. "
                 "Use this fresh lookup for dates and times unless explicitly asked for another zone. "
-                "Include the zone when reporting a time.")
+                "Include the zone when reporting a time unless the user specifies an output format.")
 
     def record_response(self, result):
         event = self.meta.get("teamharness_coordination") or {}
