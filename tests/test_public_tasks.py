@@ -271,3 +271,19 @@ def test_ordinary_files_preserve_native_session_scope(modules, monkeypatch, allo
         turn.bind(agent, "formal", [])
         assert public_tasks.ARTIFACT not in agent.valid_tool_names
         assert public_tasks.FILE_SYNC not in agent.valid_tool_names
+
+
+def test_ordinary_delivery_schema_only_advertises_caller_owned_fields(modules):
+    source = event()
+    source._agentteams_message = object()
+    props = {key: {"type": "string"} for key in ("path", "filename", "target", "parentEventId", "workspaceDir")}
+    tool = {"type": "function", "function": {"name": public_tasks.ARTIFACT, "description": "Publish.",
+            "parameters": {"type": "object", "properties": props}}}
+    agent = SimpleNamespace(tools=[tool], valid_tool_names={public_tasks.ARTIFACT})
+    with public_tasks.task_turn(source) as turn:
+        turn.bind(agent, "ordinary", [])
+        bound = agent.tools[0]["function"]
+        assert set(bound["parameters"]["properties"]) == {"path", "filename"}
+        assert "current" in bound["description"] and "Publish." in bound["description"]
+    assert agent.tools == [tool] and len(props) == 5
+    assert tool["function"]["description"] == "Publish."

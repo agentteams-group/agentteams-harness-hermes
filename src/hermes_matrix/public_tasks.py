@@ -23,6 +23,27 @@ FILE_SYNC = "mcp__teamharness__filesync"
 ARTIFACT = "mcp__teamharness__artifact"
 
 
+def delivery_schema(tool):
+    """Project the native schema onto arguments owned by the model in this turn."""
+    fn = tool["function"]
+    if fn["name"] not in (ARTIFACT, FILE_SYNC):
+        return tool
+    params = fn.get("parameters", {})
+    if "properties" not in params:
+        return tool
+    bound = {"workspaceDir"}
+    description = fn.get("description", "")
+    if fn["name"] == ARTIFACT:
+        bound.update({"target", "roomId", "parentEventId", "attachmentParentEventId",
+                      "matrixAttachmentParentEventId", "replyRoute"})
+        description = ("Send a downloadable attachment in the current Matrix conversation. "
+                       "The room, reply event and workspace are already bound. "
+                       "Local paths and MEDIA tags in a text reply do not publish workspace files. "
+                       + description)
+    props = {key: value for key, value in params["properties"].items() if key not in bound}
+    return {**tool, "function": {**fn, "description": description, "parameters": {**params, "properties": props}}}
+
+
 def native_file_tools(agent, tools):
     """Expose the two authorized delivery schemas even when Hermes defers MCP discovery."""
     visible = {item.get("function", {}).get("name") for item in tools}
@@ -259,6 +280,7 @@ class TaskTurn:
         tools = [tool for tool in agent.tools if tool.get("function", {}).get("name") not in hidden]
         if self.ordinary_files:
             tools.extend(native_file_tools(agent, tools))
+            tools = [delivery_schema(tool) for tool in tools]
         if self.context.get("review") or self.context.get("completion") or self.context.get("planning"):
             tools = []
         tools.append({"type": "function", "function": {"name": TASK_TOOL,
