@@ -18,7 +18,40 @@ import threading
 
 current_turn = ContextVar("agentteams_public_task_turn", default=None)
 TASK_TOOL = "mcp__teamharness__task"
-LEGACY_TASK_TOOLS = {"mcp__teamharness__" + name for name in ("taskflow", "projectflow", "filesync")}
+LEGACY_TASK_TOOLS = {"mcp__teamharness__" + name for name in ("taskflow", "projectflow")}
+FILE_SYNC = "mcp__teamharness__filesync"
+ARTIFACT = "mcp__teamharness__artifact"
+
+
+def delivery_schema(tool):
+    """Project the native schema onto arguments owned by the model in this turn."""
+    fn = tool["function"]
+    if fn["name"] not in (ARTIFACT, FILE_SYNC):
+        return tool
+    params = fn.get("parameters", {})
+    if "properties" not in params:
+        return tool
+    bound = {"workspaceDir"}
+    if fn["name"] == ARTIFACT:
+        bound.update({"target", "roomId", "parentEventId", "attachmentParentEventId",
+                      "matrixAttachmentParentEventId", "replyRoute"})
+    props = {key: value for key, value in params["properties"].items() if key not in bound}
+    return {**tool, "function": {**fn, "parameters": {**params, "properties": props}}}
+
+
+def native_file_tools(agent, tools):
+    """Expose the two authorized delivery schemas even when Hermes defers MCP discovery."""
+    visible = {item.get("function", {}).get("name") for item in tools}
+    missing = {ARTIFACT, FILE_SYNC} - visible
+    if not missing or "tool_search" not in visible:
+        return []
+    import model_tools
+    # Use the same filtered catalog as Hermes' tool_search. Never manufacture
+    # a schema for a disabled server or cache it across turns.
+    catalog = model_tools.get_tool_definitions(
+        enabled_toolsets=agent.enabled_toolsets, disabled_toolsets=agent.disabled_toolsets,
+        quiet_mode=True, skip_tool_search_assembly=True)
+    return [item for item in catalog if item["function"]["name"] in missing]
 
 
 def is_canonical_task_call(call):
@@ -137,8 +170,8 @@ class TaskTurn:
         if isinstance(zone, str) and re.fullmatch(r"[A-Za-z0-9_+./-]{1,128}", zone):
             self.reporting_zone = (
                 f"The current Matrix sender's verified reporting timezone for this turn is {zone}. "
-                "Use this fresh preference over earlier messages unless explicitly asked for another zone. "
-                "Include the date, time and zone.")
+                "Use this fresh lookup for dates and times unless explicitly asked for another zone. "
+                "Include the zone when reporting a time unless the user specifies an output format.")
 
     def record_response(self, result):
         event = self.meta.get("teamharness_coordination") or {}
@@ -174,6 +207,23 @@ class TaskTurn:
         if isinstance(generation, int) and generation > 0:
             metadata["execution_generation"] = generation
         return metadata
+
+    @property
+    def ordinary_files(self):
+        return (getattr(self.event, "_agentteams_message", None) is not None
+                and not self.meta.get("teamharness_coordination")
+                and not (self.context.get("context") or {}).get("task")
+                and not any(self.context.get(key) for key in ("execution", "planning", "review", "completion")))
+
+    def file_arguments(self, name, arguments):
+        # Bind the same trusted Matrix source used by Task creation. Keep the
+        # native MCP handler for approval, delivery and outcome recording.
+        args = dict(arguments)
+        args.pop("workspaceDir", None)
+        if name == ARTIFACT:
+            args.update(target="room:" + self.context["sourceRoom"], roomId=self.context["sourceRoom"],
+                        parentEventId=self.context["sourceEvent"])
+        return args
 
     def bind(self, agent, task_id, messages):
         if self.bound:
@@ -219,7 +269,13 @@ class TaskTurn:
             agent.tool_progress_callback = native_progress
         schema = common("task_native").invoke({"operation": "schema", "role": self.context["role"]})
         self.previous_tools = (agent, agent.tools, agent.valid_tool_names)
-        tools = [tool for tool in agent.tools if tool.get("function", {}).get("name") not in LEGACY_TASK_TOOLS | {TASK_TOOL}]
+        hidden = LEGACY_TASK_TOOLS | {TASK_TOOL}
+        if not self.ordinary_files:
+            hidden.add(FILE_SYNC)
+        tools = [tool for tool in agent.tools if tool.get("function", {}).get("name") not in hidden]
+        if self.ordinary_files:
+            tools.extend(native_file_tools(agent, tools))
+            tools = [delivery_schema(tool) for tool in tools]
         if self.context.get("review") or self.context.get("completion") or self.context.get("planning"):
             tools = []
         tools.append({"type": "function", "function": {"name": TASK_TOOL,
@@ -473,6 +529,8 @@ def install():
                 and function_name == "mcp__teamharness__message" and isinstance(arguments, dict)
                 and arguments.get("target") == "room:" + turn.context["sourceRoom"]):
             arguments = {**arguments, "replyToEventId": turn.context["sourceEvent"]}
+        if turn and turn.ordinary_files and function_name in (ARTIFACT, FILE_SYNC) and isinstance(arguments, dict):
+            arguments = turn.file_arguments(function_name, arguments)
         if turn and function_name == TASK_TOOL:
             try:
                 return turn.invoke(arguments)

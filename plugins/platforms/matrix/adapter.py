@@ -13,6 +13,18 @@ flow) into this overlay.
 """
 from __future__ import annotations
 
+from types import SimpleNamespace
+
+# The bundled hint advertises native delivery of arbitrary local paths.
+# This transport delivers workspace files through the authorized MCP tool.
+PLATFORM_HINT = (
+    "You are in a Matrix room. Use simple Markdown with lists, links and code blocks. "
+    "Tables, checkboxes and spoilers may render as plain text. "
+    "Use the TeamHarness artifact tool when available to attach a workspace file "
+    "to the current conversation. A local path in a reply is only text. "
+    "Shared storage operations use filesync and do not attach files to the room."
+)
+
 
 def register(ctx) -> None:
     """Register the AgentTeams Matrix adapter under the stock platform name."""
@@ -31,8 +43,11 @@ def register(ctx) -> None:
             )
         return await sender(pconfig, chat_id, message, **kwargs)
 
+    def register_platform(**entry):
+        return ctx.register_platform(**{**entry, "platform_hint": PLATFORM_HINT})
+
     native._standalone_send = standalone_send
     try:
-        native.register(ctx)
+        native.register(SimpleNamespace(register_platform=register_platform))
     finally:
         native._standalone_send = sender

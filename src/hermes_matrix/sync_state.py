@@ -18,6 +18,9 @@ from hermes_matrix.message_execution import native_gateway_restoring
 
 _decoding = ContextVar("hermes_sync_decoding", default=None)
 _admission = ContextVar("hermes_sync_admission", default=None)
+# Matrix sync timeouts are milliseconds. Keep receiving events while the
+# native gateway restores sessions, without delaying recovery a full long poll.
+_STARTUP_SYNC_MAX_MS = 1000
 _TIMELINE = SyncStream.JOINED_ROOM | SyncStream.TIMELINE
 logger = logging.getLogger(__name__)
 
@@ -78,6 +81,7 @@ class NativeSync:
         self.response = self.consumer = self.error = None
         self.initialized = False
         self.poll_immediately = False
+        self.waiting_for_gateway = False
         self.history_pending = False
         self.group_control_recovery = False
         self.intake_quarantine = False
@@ -102,6 +106,9 @@ class NativeSync:
                 kwargs["since"] = self.consumer["token"] or None
                 if self.poll_immediately:
                     kwargs["timeout"] = 0
+                elif self.waiting_for_gateway:
+                    kwargs["timeout"] = (min(kwargs.get("timeout", _STARTUP_SYNC_MAX_MS), _STARTUP_SYNC_MAX_MS)
+                                         if native_gateway_restoring(self.adapter) else 0)
                 self.response = await native_sync(*args, **kwargs)
                 self.poll_immediately = False
                 return self.response

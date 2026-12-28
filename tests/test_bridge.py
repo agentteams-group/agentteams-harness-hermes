@@ -127,7 +127,9 @@ def test_team_task_tools_use_projected_scope_and_actual_process(tmp_path, monkey
     runtime.write_text(yaml.safe_dump({"member": {"runtime": "hermes", "role": "standalone"}}))
     bridge_openclaw_to_hermes(_make_openclaw_cfg(vision=False), home)
     config = yaml.safe_load((home / "config.yaml").read_text())
-    assert "teamharness" not in config["mcp_servers"]
+    files = config["mcp_servers"]["teamharness"]
+    assert files["tools"] == {"include": ["artifact", "filesync"]}
+    assert files["env"]["TEAMHARNESS_SHARED_DIR"] == str(tmp_path / "shared")
     assert config["mcp_servers"]["custom"] == {"command": "custom-mcp"}
 
 

@@ -107,6 +107,15 @@ def install_ordinary_guard():
     guarded._agentteams_ordinary = True
 
 
+def _media_checkpoint(key, claimed, entry, text):
+    # The serialized recovery prompt would otherwise expose encrypted media keys
+    # and ask the model to fetch an MXC reference it cannot resolve.
+    from worker_matrix_state import WorkerMatrix
+    content = {"msgtype": entry["input"]["content"]["msgtype"], "body": text}
+    safe = {**entry, "input": {**entry["input"], "content": content}}
+    return WorkerMatrix._message_view(key, {**claimed, "input": safe})["resume_text"]
+
+
 class PendingInputs:
     def __init__(self, adapter, matrix):
         self.adapter, self.matrix = adapter, matrix
@@ -345,6 +354,10 @@ class PendingInputs:
                 user_id=sender, message_id=event_id, thread_id=thread)
             native_event = MessageEvent(text=claimed["resume_text"], source=source, message_id=event_id,
                 raw_message=content, allow_gateway_control=False)
+            if content.get("msgtype") in {"m.file", "m.image", "m.audio", "m.video"}:
+                await self.adapter.restore_media(native_event, content)
+                if claimed["execution"].get("checkpoint"):
+                    native_event.text = _media_checkpoint(key, claimed, entry, native_event.text)
             # Retain only the same-room context admitted by Matrix policy.
             limit = self.adapter._history.limit
             allowed = [item["input"] for item in (history[-limit:] if limit else [])
@@ -352,7 +365,10 @@ class PendingInputs:
             if allowed and await asyncio.to_thread(requires_room_history, entry, str(self.adapter._user_id)):
                 native_event.text += "\nEarlier room messages (context only):\n" + json.dumps(allowed, ensure_ascii=False)
         elif claimed["execution"].get("checkpoint"):
-            native_event.text = claimed["resume_text"] + "\n" + native_event.text
+            if native_event.media_urls:
+                native_event.text = _media_checkpoint(key, claimed, entry, native_event.text)
+            else:
+                native_event.text = claimed["resume_text"] + "\n" + native_event.text
         leader_intake = is_leader_intake(entry)
         if leader_intake:
             native_event.text = triage_prompt(room, event_id, native_event.text)
@@ -376,6 +392,11 @@ class PendingInputs:
         current = await asyncio.to_thread(store.lookup_by_session_key, session_key)
         fingerprint = await asyncio.to_thread(session_fingerprint, store, current)
         reuse = sessions.usable(view, current.session_id if current else None, fingerprint)
+        shared = getattr(self.adapter, "_shared_sync", None)
+        if (not reuse and shared and self.adapter._history.limit and not leader_intake
+                and await asyncio.to_thread(requires_room_history, entry, str(self.adapter._user_id))):
+            from .room_history import prior_turns
+            native_event.text = await prior_turns(self.adapter, self.matrix, entry) + native_event.text
         session = await asyncio.to_thread(store.get_or_create_session, native_event.source, force_new=not reuse, touch_activity=False)
         if private in ("manager", "leader"):
             record_session(store, room, session)
@@ -386,7 +407,6 @@ class PendingInputs:
             raise RecoveryConflict("Native session was superseded before admission")
         native_event._agentteams_message = NativeTurn(self.matrix, identity, sessions, work, view["config_generation"],
             view["checkpoint_digest"], session, store)
-        shared = getattr(self.adapter, "_shared_sync", None)
         if shared and getattr(shared, "prompt_inputs", None):
             native_event._agentteams_prompt_origin = shared.prompt_inputs.take(
                 {"room_id": room, "event_id": event_id, "sender": sender, "body": content.get("body")})

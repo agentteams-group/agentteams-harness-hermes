@@ -36,6 +36,10 @@ def main():
     plugin = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(plugin)
     plugin.register(SimpleNamespace(register_platform=lambda **kwargs: registration.update(kwargs)))
+    assert registration["name"] == "matrix"
+    assert "MEDIA:" not in registration["platform_hint"]
+    assert "artifact" in registration["platform_hint"]
+    assert registration["cron_deliver_env_var"] == "MATRIX_HOME_ROOM"
     sender = registration["standalone_sender_fn"]
     assert sender is not native._standalone_send
     homeserver = f"http://127.0.0.1:{server.server_port}"

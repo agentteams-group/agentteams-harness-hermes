@@ -38,7 +38,8 @@ def test_reporting_zone_is_fresh_per_turn_and_uses_transport_identity(modules, m
         turn = public_tasks.TaskTurn(message)
         turn.refresh_reporting_zone()
         assert zone in turn.prompt()
-        assert zone in turn.prompt()
+        assert "when reporting a time" in turn.prompt()
+        assert "unless the user specifies an output format" in turn.prompt()
     assert calls == ["chat/timezone?room=%21room%3Atest&sender=%40human%3Atest"] * 2
     turn.refresh_reporting_zone()
     assert "America/New_York" not in turn.prompt()
@@ -224,3 +225,66 @@ def test_retry_only_silent_unsettled_closure(modules, kind, answer, receipt, ret
             phase.notify.assert_awaited_once_with("a" * 32, "$original", "retry")
         else:
             phase.notify.assert_not_awaited()
+
+
+def test_ordinary_files_use_native_tools_and_bound_room(modules):
+    source = event()
+    source._agentteams_message = object()
+    names = {public_tasks.ARTIFACT, public_tasks.FILE_SYNC}
+    tools = [{"function": {"name": name}} for name in names]
+    agent = SimpleNamespace(tools=tools, valid_tool_names=names)
+    with public_tasks.task_turn(source) as turn:
+        turn.bind(agent, "ordinary", [])
+        assert names <= agent.valid_tool_names
+        args = {"path": "result.pdf", "target": "room:!foreign:test", "workspaceDir": "/other"}
+        assert turn.file_arguments(public_tasks.ARTIFACT, args) == {
+            "path": "result.pdf", "target": "room:!room:test",
+            "roomId": "!room:test", "parentEventId": "$source"}
+        assert args["workspaceDir"] == "/other"
+    with public_tasks.task_turn(source, {"context": {"task": {"id": "t"}}}) as turn:
+        turn.bind(agent, "task", [])
+        assert public_tasks.FILE_SYNC not in agent.valid_tool_names
+
+
+@pytest.mark.parametrize("allowed", [True, False])
+def test_ordinary_files_preserve_native_session_scope(modules, monkeypatch, allowed):
+    source = event()
+    source._agentteams_message = object()
+    def definition(name):
+        return {"type": "function", "function": {"name": name, "parameters": {"type": "object"}}}
+    bridge = [definition("tool_search"), definition("tool_call"), definition(public_tasks.FILE_SYNC)]
+    artifact = definition(public_tasks.ARTIFACT)
+    agent = SimpleNamespace(tools=bridge, valid_tool_names=set(), enabled_toolsets=["matrix"],
+                            disabled_toolsets=["custom"])
+    def catalog(**kw):
+        assert kw == dict(enabled_toolsets=["matrix"], disabled_toolsets=["custom"],
+                          quiet_mode=True, skip_tool_search_assembly=True)
+        return [definition("mcp__custom__other"), definition(public_tasks.FILE_SYNC)] + ([artifact] if allowed else [])
+    monkeypatch.setitem(sys.modules, "model_tools", SimpleNamespace(get_tool_definitions=catalog))
+    with public_tasks.task_turn(source) as turn:
+        turn.bind(agent, "ordinary", [])
+        assert (artifact in agent.tools) is allowed
+        assert (public_tasks.ARTIFACT in agent.valid_tool_names) is allowed
+        assert "mcp__custom__other" not in agent.valid_tool_names
+        assert sum(t["function"]["name"] == public_tasks.FILE_SYNC for t in agent.tools) == 1
+    assert agent.tools is bridge
+    with public_tasks.task_turn(source, {"context": {"task": {"id": "t"}}}) as turn:
+        turn.bind(agent, "formal", [])
+        assert public_tasks.ARTIFACT not in agent.valid_tool_names
+        assert public_tasks.FILE_SYNC not in agent.valid_tool_names
+
+
+def test_ordinary_delivery_schema_only_advertises_caller_owned_fields(modules):
+    source = event()
+    source._agentteams_message = object()
+    props = {key: {"type": "string"} for key in ("path", "filename", "target", "parentEventId", "workspaceDir")}
+    tool = {"type": "function", "function": {"name": public_tasks.ARTIFACT, "description": "Publish.",
+            "parameters": {"type": "object", "properties": props}}}
+    agent = SimpleNamespace(tools=[tool], valid_tool_names={public_tasks.ARTIFACT})
+    with public_tasks.task_turn(source) as turn:
+        turn.bind(agent, "ordinary", [])
+        bound = agent.tools[0]["function"]
+        assert set(bound["parameters"]["properties"]) == {"path", "filename"}
+        assert bound["description"] == tool["function"]["description"]
+    assert agent.tools == [tool] and len(props) == 5
+    assert tool["function"]["description"] == "Publish."

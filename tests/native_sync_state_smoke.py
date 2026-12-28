@@ -187,6 +187,30 @@ class NativeSyncTests(unittest.IsolatedAsyncioTestCase):
         assert not self.shared.history_pending
         assert await self.client.sync_store.get_next_batch() == "next"
 
+    async def test_initial_recovery_waits_for_gateway_without_a_long_poll(self):
+        runner = SimpleNamespace(_startup_restore_in_progress=True)
+        self.adapter._message_handler = SimpleNamespace(__self__=runner)
+        self.adapter._pending_matrix_ready = False
+        self.adapter._pending_matrix = SimpleNamespace(drain=AsyncMock())
+        self.adapter._recover_tasks = AsyncMock()
+        self.adapter._report_connected = AsyncMock()
+        with patch("worker_handoff.recovery_scanned") as scanned:
+            await self.absorb(response(next_batch="restoring"))
+            self.adapter._pending_matrix.drain.assert_not_awaited()
+            scanned.assert_not_called()
+            self.adapter._report_connected.assert_not_awaited()
+            await self.absorb(response(next_batch="restoring-again"))
+            assert 0 < self.native_http.call_args.kwargs["timeout"] < 30000
+            runner._startup_restore_in_progress = False
+            await self.absorb(response(next_batch="ready"))
+            assert self.native_http.call_args.kwargs["timeout"] == 0
+            self.adapter._pending_matrix.drain.assert_awaited_once()
+            self.adapter._report_connected.assert_awaited_once()
+            scanned.assert_called_once()
+            await self.absorb(response(next_batch="normal"))
+            assert self.native_http.call_args.kwargs["timeout"] == 30000
+            scanned.assert_called_once()
+
     async def test_startup_restore_commits_the_batch_before_deferring_native_dispatch(self):
         runner = SimpleNamespace(_startup_restore_in_progress=True)
         self.adapter._message_handler = SimpleNamespace(__self__=runner)

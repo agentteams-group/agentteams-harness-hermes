@@ -627,9 +627,10 @@ def bridge_openclaw_to_hermes(
         if member.get("runtime") == "hermes":
             os.environ["TEAMHARNESS_RUNTIME_CONFIG"] = str(runtime_path)
         has_task_scope = bool(runtime.get("team", {}).get("name") or member.get("role") == "manager")
-        if member.get("runtime") == "hermes" and not has_task_scope:
+        standalone = member.get("role") == "standalone" and not has_task_scope
+        if member.get("runtime") == "hermes" and not (has_task_scope or standalone):
             existing_yaml.get("mcp_servers", {}).pop("teamharness", None)
-        if member.get("runtime") == "hermes" and has_task_scope:
+        if member.get("runtime") == "hermes" and (has_task_scope or standalone):
             role = {"team_leader": "leader", "standalone": "worker"}.get(member.get("role"), member.get("role"))
             tool_env = {key: value for key, value in os.environ.items()
                         if key.startswith(("AGENTTEAMS_", "TEAMHARNESS_", "MC_", "OTEL_"))}
@@ -640,6 +641,9 @@ def bridge_openclaw_to_hermes(
             existing_yaml.setdefault("mcp_servers", {})["teamharness"] = {
                 "command": sys.executable, "args": [str(Path(plugin) / "mcp/server.py")],
                 "cwd": plugin, "env": tool_env,
+                # File delivery does not require a Team. Never register the
+                # Team workflow or messaging tools for an independent member.
+                **({"tools": {"include": ["artifact", "filesync"]}} if standalone else {}),
             }
 
     config_path.write_text(
