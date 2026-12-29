@@ -144,6 +144,9 @@ def test_prepared_model_context_keeps_references_without_file_previews(modules):
     prepared = {'fact': 'Own assignment', 'context': {'inputs': [{'files': [
         {'path': '/verified/result.json', 'preview': 'Entire upstream file body'}]}]}}
     with public_tasks.task_turn(event(), prepared) as turn:
+        assert '## Execute as Worker' in turn.prompt()
+        assert '## Manager intake' not in turn.prompt()
+        assert '## Plan as Leader' not in turn.prompt()
         assert '/verified/result.json' in turn.prompt()
         assert 'Entire upstream file body' not in turn.prompt()
     assert prepared['context']['inputs'][0]['files'][0]['preview'] == 'Entire upstream file body'
