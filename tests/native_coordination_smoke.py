@@ -38,7 +38,7 @@ def main():
             for kind in ['task_assigned', 'task_submitted', 'handoff', 'main_task_ready']:
                 event = dict(id='a'*32, kind=kind, task_id='t', main_task_id='m', project_id='', delivery_id='d', submission_id='s')
                 control = {'session_id': f'coordination:{kind}', 'channel_meta': {'sender_id':'@lead:test','agent_matrix_user_id':'@lead:test','room_id':'!r:test','teamharness_coordination':event}, 'input':[{'content':[{'text': 'Canonical '+kind}]}]}
-                current['receipt'] = dict(status='running', native_id='matrix:$'+kind, actor='@lead:test', recipient='@lead:test', room_id='!r:test', control=control)
+                current['receipt'] = dict(protocol='task/v1', status='running', native_id='matrix:$'+kind, actor='@lead:test', recipient='@lead:test', room_id='!r:test', control=control)
                 current['task'] = dict(task_id='t', main_task_id='m', project_id='', status='assigned' if kind=='task_assigned' else 'submitted', assigned_to='@lead:test', notifyTxn='d', submission_id='s') if kind != 'main_task_ready' else dict(task_kind='main', status='in_progress',tasks=[dict(task_id='t',status='completed')])
                 raw = MatrixEvent.deserialize({'type':'m.room.message', 'room_id':'!r:test', 'sender':'@lead:test', 'event_id':'$'+kind, 'origin_server_ts':0, 'content':{'msgtype':'m.text', 'org.agentteams.coordination':control, 'body':'Visible projection'}})
                 await adapter._on_room_message(raw)
