@@ -327,8 +327,11 @@ class TaskTurn:
     def prompt(self):
         path = Path(os.environ["AGENTTEAMS_PLUGIN_DIR"]) / "skills/team/task-management/SKILL.md"
         contract = path.read_text()
-        if self.context["role"] in {"worker", "standalone", "remote-member"}:
-            contract = common("task_cli").worker_instructions(contract)
+        cli = common("task_cli")
+        if hasattr(cli, "role_instructions"):
+            contract = cli.role_instructions(contract, self.context["role"])
+        elif self.context["role"] in {"worker", "standalone", "remote-member"}:
+            contract = cli.worker_instructions(contract)
         pieces = [contract]
         if self.reporting_zone:
             pieces.append(self.reporting_zone)
@@ -342,8 +345,12 @@ class TaskTurn:
                 pieces.append("For task create choose only from the current inputs. Use relatedInputIds only for amendments.\n"
                               "[Task input references]\n" + json.dumps(refs))
         if self.context.get("fact"):
-            pieces.append(self.context["fact"] + "\n" + json.dumps(
-                common("task_context").model_context(self.context.get("context") or {}), default=str))
+            bridge = common("task_context")
+            if hasattr(bridge, "prepared_text"):
+                pieces.append(bridge.prepared_text(self.context))
+            else:  # Older Core bundles expose the projection alone.
+                pieces.append(self.context["fact"] + "\n" + json.dumps(
+                    bridge.model_context(self.context.get("context") or {}), default=str))
         if self.context.get("roster"):
             pieces.append("[Registered public team identities]\n" + json.dumps(self.context["roster"]))
         if getattr(self.event, "_agentteams_leader_intake", False):
@@ -368,7 +375,8 @@ class TaskTurn:
             elif outcome.get("refreshedInputs"):
                 self.receipts[json.dumps([source["eventId"] for source in outcome["refreshedInputs"]])] = outcome["fact"]
                 return outcome["fact"]
-            return json.dumps(result, ensure_ascii=False)
+            encode = getattr(common("task_context"), "model_json", None)
+            return encode(result) if encode else json.dumps(result, ensure_ascii=False)
 
     def checkpoint_refreshed(self, agent, messages):
         if not self.pending:
