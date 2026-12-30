@@ -327,8 +327,11 @@ class TaskTurn:
     def prompt(self):
         path = Path(os.environ["AGENTTEAMS_PLUGIN_DIR"]) / "skills/team/task-management/SKILL.md"
         contract = path.read_text()
-        if self.context["role"] in {"worker", "standalone", "remote-member"}:
-            contract = common("task_cli").worker_instructions(contract)
+        cli = common("task_cli")
+        if hasattr(cli, "role_instructions"):
+            contract = cli.role_instructions(contract, self.context["role"])
+        elif self.context["role"] in {"worker", "standalone", "remote-member"}:
+            contract = cli.worker_instructions(contract)
         pieces = [contract]
         if self.reporting_zone:
             pieces.append(self.reporting_zone)
